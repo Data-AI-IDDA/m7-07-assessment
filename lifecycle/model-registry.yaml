@@ -1,0 +1,130 @@
+## MLflow Model Registry Specification
+## Medical-Imaging Triage Assistant — Urgency Scoring Model
+
+registry:
+  backend: mlflow
+  tracking_uri: http://mlflow.mlops.svc.cluster.local:5000
+  artifact_root: s3://xray-triage-model-artifacts-eu-west-1/mlflow/
+
+model:
+  name: xray-urgency-scorer
+  description: >
+    Chest X-ray urgency scoring model. Produces a continuous urgency score
+    [0.0, 1.0] and a discrete triage class (ROUTINE, URGENT, CRITICAL).
+    For use by the radiology triage assistant only. Not a diagnostic device.
+  tags:
+    domain: medical-imaging
+    modality: chest-xray
+    task: urgency-classification
+    regulated: "true"
+    data_residency: eu-west-1
+
+stages:
+  none:
+    description: Candidate — registered after training, not yet validated
+    entry_requirements:
+      - training_job_completed: true
+      - mlflow_run_logged: true
+    promotion_gates: []
+
+  staging:
+    description: Validated candidate — passed quality gates and clinical review
+    entry_requirements:
+      automated_quality_gate:
+        - metric: holdout_auc
+          operator: ">="
+          threshold: 0.92
+        - metric: holdout_sensitivity
+          operator: ">="
+          threshold: 0.90
+        - metric: holdout_specificity
+          operator: ">="
+          threshold: 0.85
+        - metric: triton_benchmark_p95_ms
+          operator: "<="
+          threshold: 800
+        - check: container_image_scan
+          result: no_critical_cves
+      manual_gates:
+        - gate: clinical_validation
+          approver_role: radiologist_reviewer
+          minimum_cases_reviewed: 200
+          required_fields:
+            - clinical_validator
+            - clinical_validation_date
+        - gate: regulatory_sign_off
+          approver_role: clinical_lead_or_ml_lead
+          audit_mechanism: aws_codepipeline_approval
+          required_fields:
+            - staging_approver
+            - staging_approval_date
+            - staging_cloudtrail_event_id
+        - gate: compliance_review
+          required_fields:
+            - training_data_version
+            - training_data_hash
+            - model_card_url
+
+  production:
+    description: Live — serving real patient triage decisions
+    entry_requirements:
+      shadow_mode:
+        minimum_duration_hours: 48
+        minimum_studies_processed: 500
+        auc_deviation_from_baseline_max_pct: 5
+        patient_safety_incidents: 0
+      manual_gates:
+        - gate: production_sign_off
+          approver_role: clinical_lead_or_ml_lead
+          constraint: different_approver_from_staging
+          audit_mechanism: aws_codepipeline_approval
+          required_fields:
+            - production_approver
+            - production_approval_date
+            - production_cloudtrail_event_id
+
+  archived:
+    description: Superseded — retained for audit, never deleted
+    retention_policy: indefinite
+    deletion_allowed: false
+
+required_lineage_fields:
+  - run_id
+  - training_data_version
+  - training_data_hash
+  - holdout_auc
+  - holdout_sensitivity
+  - holdout_specificity
+  - triton_benchmark_p95_ms
+  - clinical_validator
+  - clinical_validation_date
+  - staging_approver
+  - staging_approval_date
+  - staging_cloudtrail_event_id
+  - production_approver
+  - production_approval_date
+  - production_cloudtrail_event_id
+  - model_card_url
+
+versioning:
+  scheme: semantic
+  format: "{major}.{minor}.{patch}"
+  example: "1.0.0"
+  notes: >
+    Patch: bug fix or re-training on same data version.
+    Minor: new training data version or feature engineering change.
+    Major: architecture change or task redefinition.
+
+triton_integration:
+  model_repository_s3: s3://xray-triage-model-artifacts-eu-west-1/triton-repo/
+  model_format: onnx
+  config_template: s3://xray-triage-model-artifacts-eu-west-1/triton-repo/config.pbtxt.template
+  promotion_script: cicd/scripts/promote_to_triton_repo.py
+  image_tag_format: "{git_sha}-{model_version}"
+  example_image_tag: "a3f9c21-1.0.0"
+
+cicd_integration:
+  pipeline_name: xray-triage-model-deploy
+  approval_stage_staging: XrayTriageStaging-Approval
+  approval_stage_production: XrayTriageProduction-Approval
+  cloudtrail_log_group: /aws/codepipeline/xray-triage-model-deploy

@@ -1,0 +1,111 @@
+## SLO Definitions — Medical-Imaging Triage Assistant
+## Aligned with capacity-plan.md (100 studies/min peak, p95 4 s)
+## Alert thresholds referenced in monitoring/alerts.yaml
+
+service: xray-triage-assistant
+owner: mlops-team
+review_cadence: monthly
+
+slos:
+
+  - name: xray-triage-availability
+    description: >
+      Fraction of triage requests (sync + async submission) that receive a
+      non-5xx response. Excludes /health/* endpoints.
+    target: 99.9%
+    window: 30d
+    sli:
+      type: availability
+      good_event: HTTP response code not in [500, 502, 503, 504]
+      total_event: all requests to /v1/studies/**
+      data_source: CloudWatch ALB AccessLog metric
+    burn_rate_alerts:
+      - severity: page
+        window_short: 1h
+        window_long: 6h
+        burn_rate: 14.4
+        alert_name: XrayTriageAvailabilityBurnRatePage
+      - severity: ticket
+        window_short: 6h
+        window_long: 3d
+        burn_rate: 1.0
+        alert_name: XrayTriageAvailabilityBurnRateTicket
+    error_budget:
+      monthly_minutes: 43.8
+      monthly_requests_at_30rpm: 1296
+
+  - name: xray-triage-latency-p95
+    description: >
+      Fraction of sync triage requests (POST /v1/studies/{id}/triage returning 200)
+      that complete within 4,000 ms end-to-end as measured at the ALB.
+      Target: 95% of requests under budget.
+    target: 95%
+    window: 30d
+    sli:
+      type: latency
+      threshold_ms: 4000
+      good_event: request latency ≤ 4000 ms
+      total_event: all 200 responses from POST /v1/studies/{id}/triage
+      data_source: CloudWatch ALB TargetResponseTime
+    burn_rate_alerts:
+      - severity: page
+        window_short: 1h
+        window_long: 6h
+        burn_rate: 14.4
+        alert_name: XrayTriageLatencyBurnRatePage
+      - severity: ticket
+        window_short: 6h
+        window_long: 3d
+        burn_rate: 1.0
+        alert_name: XrayTriageLatencyBurnRateTicket
+
+  - name: xray-triage-audit-completeness
+    description: >
+      Fraction of inference results that have a corresponding immutable audit
+      record written to RDS within 60 seconds of the inference.completed event.
+      This SLO is compliance-critical — breach triggers immediate escalation.
+    target: 99.99%
+    window: 30d
+    sli:
+      type: correctness
+      good_event: audit record exists in RDS within 60 s of inference.completed event
+      total_event: all inference.completed Kafka events
+      data_source: custom reconciliation job (runs every 15 min)
+    burn_rate_alerts:
+      - severity: page
+        window_short: 1h
+        window_long: 6h
+        burn_rate: 14.4
+        alert_name: XrayTriageAuditCompletenessBurnRatePage
+    escalation: compliance-team  # paged directly, not just on-call
+
+  - name: xray-triage-model-version-consistency
+    description: >
+      Fraction of triage responses where the X-Model-Version header matches
+      the currently registered Production model version in MLflow.
+      A mismatch indicates a stale pod serving an old model version.
+    target: 99.9%
+    window: 7d
+    sli:
+      type: correctness
+      good_event: X-Model-Version header == current Production model version
+      total_event: all 200 responses from /v1/studies/**
+      data_source: CloudWatch custom metric XrayTriageModelVersionMismatch
+    burn_rate_alerts:
+      - severity: page
+        window_short: 15m
+        window_long: 1h
+        burn_rate: 14.4
+        alert_name: XrayTriageModelVersionMismatch
+
+error_budget_policy:
+  when_50pct_consumed:
+    - freeze non-critical feature deployments
+    - review Triton worker scaling config
+  when_75pct_consumed:
+    - escalate to engineering lead
+    - mandatory postmortem if root cause unknown
+  when_100pct_consumed:
+    - freeze all deployments including model promotions
+    - incident declared, compliance team notified
+    - SLO reset requires sign-off from clinical lead

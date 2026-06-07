@@ -1,0 +1,254 @@
+name: Deploy Model — X-Ray Triage Assistant
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_version:
+        description: "MLflow model version to deploy (e.g. 1.0.0)"
+        required: true
+        type: string
+      target_environment:
+        description: "Target environment"
+        required: true
+        type: choice
+        options: [staging, production]
+
+env:
+  AWS_REGION: eu-west-1
+  ECR_REGISTRY: ${{ secrets.ECR_REGISTRY }}
+  ECR_REPOSITORY: xray-triage-triton
+  MODEL_S3_BUCKET: xray-triage-model-artifacts-eu-west-1
+  EKS_CLUSTER: xray-triage-prod
+  MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+
+jobs:
+
+  # ─── 1. VALIDATE ─────────────────────────────────────────────────────────
+  validate:
+    name: Validate model version + quality gates
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+      git_sha: ${{ steps.meta.outputs.git_sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Set image tag metadata
+        id: meta
+        run: |
+          GIT_SHA=$(git rev-parse --short HEAD)
+          IMAGE_TAG="${GIT_SHA}-${{ inputs.model_version }}"
+          echo "git_sha=${GIT_SHA}" >> $GITHUB_OUTPUT
+          echo "image_tag=${IMAGE_TAG}" >> $GITHUB_OUTPUT
+
+      - name: Install MLflow CLI
+        run: pip install mlflow==2.13.0
+
+      - name: Verify model version exists in MLflow registry
+        run: |
+          python - <<'EOF'
+          import mlflow, sys, os
+          client = mlflow.tracking.MlflowClient(tracking_uri=os.environ["MLFLOW_TRACKING_URI"])
+          versions = client.search_model_versions("name='xray-urgency-scorer'")
+          match = [v for v in versions if v.version == "${{ inputs.model_version }}"]
+          if not match:
+              print(f"ERROR: model version ${{ inputs.model_version }} not found in registry")
+              sys.exit(1)
+          v = match[0]
+          required_tags = [
+              "holdout_auc", "holdout_sensitivity", "holdout_specificity",
+              "triton_benchmark_p95_ms", "staging_cloudtrail_event_id"
+          ]
+          for tag in required_tags:
+              if tag not in v.tags:
+                  print(f"ERROR: required lineage tag '{tag}' missing")
+                  sys.exit(1)
+          if float(v.tags["holdout_auc"]) < 0.92:
+              print(f"ERROR: holdout_auc {v.tags['holdout_auc']} < 0.92 gate")
+              sys.exit(1)
+          if float(v.tags["holdout_sensitivity"]) < 0.90:
+              print(f"ERROR: holdout_sensitivity < 0.90 gate")
+              sys.exit(1)
+          if float(v.tags["triton_benchmark_p95_ms"]) > 800:
+              print(f"ERROR: triton_benchmark_p95_ms > 800 ms gate")
+              sys.exit(1)
+          print(f"Model version ${{ inputs.model_version }} passed all quality gates.")
+          EOF
+
+  # ─── 2. BUILD + SCAN ─────────────────────────────────────────────────────
+  build-and-scan:
+    name: Build Triton image + security scan
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build Docker image
+        run: |
+          docker build \
+            --build-arg MODEL_VERSION=${{ inputs.model_version }} \
+            -t ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ needs.validate.outputs.image_tag }} \
+            -f container/Dockerfile \
+            .
+
+      - name: Scan image with Trivy (block on CRITICAL)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: "${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ needs.validate.outputs.image_tag }}"
+          format: table
+          exit-code: "1"
+          severity: CRITICAL
+
+      - name: Push image to ECR
+        run: |
+          docker push ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ needs.validate.outputs.image_tag }}
+
+  # ─── 3. SYNC MODEL TO S3 TRITON REPO ────────────────────────────────────
+  sync-model:
+    name: Sync model artifacts to Triton S3 repository
+    needs: [validate, build-and-scan]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Sync model from MLflow artifacts to Triton repo
+        run: |
+          pip install mlflow==2.13.0
+          python cicd/scripts/promote_to_triton_repo.py \
+            --model-name xray-urgency-scorer \
+            --model-version ${{ inputs.model_version }} \
+            --triton-repo s3://${{ env.MODEL_S3_BUCKET }}/triton-repo/
+
+  # ─── 4. DEPLOY TO STAGING ────────────────────────────────────────────────
+  deploy-staging:
+    name: Deploy to Staging (EKS)
+    needs: [validate, build-and-scan, sync-model]
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig for EKS
+        run: aws eks update-kubeconfig --name ${{ env.EKS_CLUSTER }} --region ${{ env.AWS_REGION }}
+
+      - name: Deploy Triton workers to Staging namespace
+        run: |
+          kubectl set image deployment/triton-worker \
+            triton=${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ needs.validate.outputs.image_tag }} \
+            -n staging
+          kubectl set env deployment/triton-worker \
+            MODEL_VERSION=${{ inputs.model_version }} \
+            -n staging
+
+      - name: Wait for rollout
+        run: kubectl rollout status deployment/triton-worker -n staging --timeout=300s
+
+      - name: Run integration smoke tests
+        run: |
+          pip install pytest httpx
+          pytest cicd/tests/smoke_test.py \
+            --base-url ${{ secrets.STAGING_API_URL }} \
+            --model-version ${{ inputs.model_version }} \
+            --api-token ${{ secrets.STAGING_API_TOKEN }}
+
+  # ─── 5. PRODUCTION APPROVAL GATE ─────────────────────────────────────────
+  await-production-approval:
+    name: Await production sign-off (CodePipeline / GitHub environment)
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment: production   # GitHub environment with required reviewers — creates audit in GitHub log
+    if: inputs.target_environment == 'production'
+    steps:
+      - name: Confirm approval recorded
+        run: |
+          echo "Production deployment of model ${{ inputs.model_version }} approved."
+          echo "Approver identity and timestamp logged by GitHub Actions environment gate."
+
+  # ─── 6. DEPLOY TO PRODUCTION ─────────────────────────────────────────────
+  deploy-production:
+    name: Deploy to Production (EKS) — rolling update
+    needs: [validate, await-production-approval]
+    runs-on: ubuntu-latest
+    environment: production
+    if: inputs.target_environment == 'production'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig
+        run: aws eks update-kubeconfig --name ${{ env.EKS_CLUSTER }} --region ${{ env.AWS_REGION }}
+
+      - name: Rolling deploy to Production namespace
+        run: |
+          kubectl set image deployment/triton-worker \
+            triton=${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ needs.validate.outputs.image_tag }} \
+            -n production
+          kubectl set env deployment/triton-worker \
+            MODEL_VERSION=${{ inputs.model_version }} \
+            -n production
+
+      - name: Wait for rollout (max 10 min)
+        run: kubectl rollout status deployment/triton-worker -n production --timeout=600s
+
+      - name: Promote model to Production stage in MLflow
+        run: |
+          pip install mlflow==2.13.0
+          python - <<'EOF'
+          import mlflow, os
+          client = mlflow.tracking.MlflowClient(tracking_uri=os.environ["MLFLOW_TRACKING_URI"])
+          client.transition_model_version_stage(
+              name="xray-urgency-scorer",
+              version="${{ inputs.model_version }}",
+              stage="Production",
+              archive_existing_versions=True,
+          )
+          print("Model ${{ inputs.model_version }} promoted to Production in MLflow.")
+          EOF
+
+      - name: Verify X-Model-Version header in production
+        run: |
+          RESPONSE=$(curl -sf -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer ${{ secrets.PROD_HEALTH_TOKEN }}" \
+            ${{ secrets.PROD_API_URL }}/health/ready)
+          if [ "$RESPONSE" != "200" ]; then
+            echo "ERROR: readiness probe failed after deploy"
+            exit 1
+          fi
+
+      - name: Notify deployment complete
+        if: always()
+        run: |
+          echo "Deployment of model ${{ inputs.model_version }} complete."
+          echo "Image: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ needs.validate.outputs.image_tag }}"

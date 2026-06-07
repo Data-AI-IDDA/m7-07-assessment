@@ -1,0 +1,9 @@
+{
+  "study_id": "1.2.840.10008.5.1.4.1.1.2.1",
+  "urgency_score": 0.87,
+  "triage_class": "CRITICAL",
+  "model_version": "1.0.0",
+  "prediction_id": "7f3a1b2c-d4e5-6789-abcd-ef0123456789",
+  "processed_at": "2026-06-07T14:23:01.412Z",
+  "inference_latency_ms": 612
+}

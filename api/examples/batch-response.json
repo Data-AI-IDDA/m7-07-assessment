@@ -1,0 +1,6 @@
+{
+  "job_id": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+  "study_count": 3,
+  "status": "ACCEPTED",
+  "poll_url": "https://api.xray-triage.example/v1/studies/batch/a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+}
