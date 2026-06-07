@@ -1,0 +1,232 @@
+# Monitoring Alerts — Recommendation Service
+# Prometheus alerting rules.
+# Burn-rate thresholds derived from slos.yaml — any change to SLO targets must be reflected here.
+# Model version label is extracted from the X-Model-Version response header via
+# a Prometheus relabeling rule that parses the header from the access log.
+
+groups:
+
+  # ── Availability burn-rate alerts (multi-window) ──────────────────────────
+  - name: rec_service_availability
+    rules:
+
+      # Fast burn: consuming error budget 14.4× faster than target
+      # 1h window → would exhaust 30d budget in ~2 days if sustained
+      - alert: RecServiceAvailabilityBurnRateFast
+        expr: |
+          (
+            sum(rate(http_requests_total{job="rec-service", status=~"5.."}[1h]))
+            /
+            sum(rate(http_requests_total{job="rec-service", path="/v1/recommendations"}[1h]))
+          ) > (1 - 0.999) * 14.4
+        for: 2m
+        labels:
+          severity: critical
+          team: ml-platform
+          slo_id: availability
+        annotations:
+          summary: "Rec service availability fast burn rate (critical)"
+          description: >
+            Error rate over the last 1h is {{ $value | humanizePercentage }},
+            consuming the 30-day availability error budget at 14.4× the target rate.
+            Immediate action required. Check rollback runbook: runbooks/rollback.md
+          runbook_url: "https://wiki.internal.example.com/runbooks/rec-service-rollback"
+          dashboard_url: "https://grafana.internal.example.com/d/rec-service/overview"
+
+      # Slow burn: consuming budget 6× faster
+      # 6h window → would exhaust 30d budget in ~5 days if sustained
+      - alert: RecServiceAvailabilityBurnRateSlow
+        expr: |
+          (
+            sum(rate(http_requests_total{job="rec-service", status=~"5.."}[6h]))
+            /
+            sum(rate(http_requests_total{job="rec-service", path="/v1/recommendations"}[6h]))
+          ) > (1 - 0.999) * 6.0
+        for: 15m
+        labels:
+          severity: warning
+          team: ml-platform
+          slo_id: availability
+        annotations:
+          summary: "Rec service availability slow burn rate (warning)"
+          description: >
+            Error rate over the last 6h is {{ $value | humanizePercentage }},
+            consuming the 30-day availability error budget at 6× the target rate.
+            Investigate within the next few hours.
+
+  # ── Latency burn-rate alerts ───────────────────────────────────────────────
+  - name: rec_service_latency
+    rules:
+
+      - alert: RecServiceLatencyBurnRateFast
+        expr: |
+          1 - (
+            sum(rate(http_request_duration_seconds_bucket{
+              job="rec-service",
+              path="/v1/recommendations",
+              le="0.12"
+            }[1h]))
+            /
+            sum(rate(http_request_duration_seconds_count{
+              job="rec-service",
+              path="/v1/recommendations"
+            }[1h]))
+          ) > 0.05 * 14.4
+        for: 2m
+        labels:
+          severity: critical
+          team: ml-platform
+          slo_id: latency_p95
+        annotations:
+          summary: "Rec service p95 latency fast burn rate (critical)"
+          description: >
+            More than {{ $value | humanizePercentage }} of requests in the last 1h
+            exceeded the 120ms p95 latency budget. Fast burn — page on-call.
+          runbook_url: "https://wiki.internal.example.com/runbooks/rec-service-rollback"
+
+      - alert: RecServiceLatencyBurnRateSlow
+        expr: |
+          1 - (
+            sum(rate(http_request_duration_seconds_bucket{
+              job="rec-service",
+              path="/v1/recommendations",
+              le="0.12"
+            }[6h]))
+            /
+            sum(rate(http_request_duration_seconds_count{
+              job="rec-service",
+              path="/v1/recommendations"
+            }[6h]))
+          ) > 0.05 * 6.0
+        for: 15m
+        labels:
+          severity: warning
+          team: ml-platform
+          slo_id: latency_p95
+        annotations:
+          summary: "Rec service p95 latency slow burn rate (warning)"
+          description: >
+            Latency SLO slow burn detected over 6h. Investigate inference time
+            or feature store latency.
+
+  # ── Instant error rate ─────────────────────────────────────────────────────
+  - name: rec_service_errors
+    rules:
+
+      - alert: RecServiceErrorRateHigh
+        expr: |
+          sum(rate(http_requests_total{job="rec-service", status=~"5.."}[5m]))
+          /
+          sum(rate(http_requests_total{job="rec-service"}[5m]))
+          > 0.005
+        for: 1m
+        labels:
+          severity: critical
+          team: ml-platform
+        annotations:
+          summary: "Rec service 5xx error rate > 0.5%"
+          description: >
+            Instant 5xx error rate is {{ $value | humanizePercentage }} over the last 5m.
+            Threshold: 0.5%. Check feature store connectivity and model health.
+            Rollback trigger: if this fires within 30 min of a deploy, execute runbooks/rollback.md.
+
+  # ── Model version mismatch ─────────────────────────────────────────────────
+  # Fires when more than 2 distinct X-Model-Version values are observed across pods.
+  # Expected: 2 during a rolling deploy (old + new), >2 indicates stuck deploy or rogue pod.
+  # The model_version label is populated by a Prometheus relabeling rule that
+  # parses the X-Model-Version response header (same header defined in openapi.yaml).
+  - name: rec_service_model_version
+    rules:
+
+      - alert: RecServiceModelVersionMismatch
+        expr: |
+          count(
+            count by (model_version) (
+              last_over_time(rec_active_model_version_info[10m])
+            )
+          ) > 2
+        for: 10m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "More than 2 model versions running in production"
+          description: >
+            {{ $value }} distinct model versions detected across pods over the last 10m.
+            Expected: 1 in steady state, 2 during a rolling deploy.
+            This may indicate a stuck rollout or a pod that failed to restart.
+            Check: kubectl get pods -n rec-prod -o jsonpath='{.items[*].spec.containers[*].env}'
+            See slos.yaml model_version_consistency for threshold definition.
+
+      - alert: RecServiceUnknownModelVersion
+        expr: |
+          sum(http_requests_total{job="rec-service", model_version="unknown"}) > 0
+        for: 1m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "Requests served by pod with unknown model version"
+          description: >
+            Some pods are reporting model_version="unknown", which means
+            the MODEL_VERSION env var was not set correctly at build time.
+            Check the CI build for the affected image tag.
+
+  # ── Cold-start rate anomaly ────────────────────────────────────────────────
+  - name: rec_service_cold_start
+    rules:
+
+      - alert: RecServiceColdStartRateSpike
+        expr: |
+          sum(rate(rec_cold_start_total{job="rec-service"}[15m]))
+          /
+          sum(rate(http_requests_total{job="rec-service", path="/v1/recommendations"}[15m]))
+          > 0.50
+        for: 5m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "Cold-start fallback rate > 50% — possible feature store outage"
+          description: >
+            Cold-start rate is {{ $value | humanizePercentage }} over the last 15m.
+            Normal range is 5–25%. A rate > 50% typically means the Feature Store
+            (Redis) is unavailable and all users are receiving popularity fallbacks.
+            Check Redis cluster health immediately.
+
+  # ── Data drift ────────────────────────────────────────────────────────────
+  - name: rec_service_drift
+    rules:
+
+      - alert: RecServiceFeatureDriftDetected
+        expr: |
+          rec_feature_psi{job="rec-service", feature="user_embedding_psi"} > 0.20
+        for: 1h
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "User feature distribution drift detected (PSI > 0.20)"
+          description: >
+            Population Stability Index for user embeddings is {{ $value }}.
+            PSI > 0.20 indicates significant distribution shift.
+            If sustained for 3 consecutive days, the retraining pipeline
+            will be triggered automatically (see lifecycle/lifecycle.md).
+            Review: https://grafana.internal.example.com/d/rec-service/drift
+
+      - alert: RecServicePredictionDistributionShift
+        expr: |
+          abs(
+            avg(rec_score_distribution_p50{job="rec-service"})
+            - avg(rec_score_distribution_p50{job="rec-service"} offset 24h)
+          ) > 0.10
+        for: 30m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "Model output score distribution shifted > 10% vs 24h ago"
+          description: >
+            The median recommendation score has shifted by {{ $value }} compared
+            to 24 hours ago. This can indicate model staleness, feature pipeline
+            issues, or a significant change in user behaviour.
