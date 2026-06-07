@@ -1,0 +1,58 @@
+# Monitoring Alerts
+groups:
+  - name: medical-triage-slos
+    rules:
+      # 1. Availability Burn Rate (High Severity)
+      # Alert if we are burning through our 99.9% availability budget too quickly.
+      - alert: AvailabilityBurnRateHigh
+        expr: |
+          (sum(rate(http_requests_total{status=~"5.."}[1h])) / sum(rate(http_requests_total[1h]))) > 0.1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Availability budget burn rate > 10x"
+          description: "Currently losing availability budget at a rate that will exhaust the 28-day SLO in < 72 hours."
+
+      # 2. Triage Latency (p95)
+      # Alert if the end-to-end triage latency exceeds the 4-second clinical budget.
+      - alert: TriageLatencyExceeded
+        expr: histogram_quantile(0.95, sum by (le) (rate(worker_process_duration_seconds_bucket[5m]))) > 4.0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Triage p95 latency is {{ $value }}s"
+          description: "The system is failing to meet the 4-second clinical triage budget. This may impact patient care prioritization."
+
+      # 3. Model Version Mismatch (Compliance)
+      # Alert if the version reported by the worker doesn't match the 'prod-current' tag in the registry.
+      - alert: ModelVersionMismatch
+        expr: count(count by (x_model_version) (triage_results_total)) > 1
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Multiple model versions detected in production"
+          description: "Production cluster is serving traffic using mixed model versions. This violates regulatory consistency requirements."
+
+      # 4. Queue Saturation (Capacity)
+      # Alert if the SQS queue depth is growing, indicating workers cannot keep up.
+      - alert: IngestionQueueBacklog
+        expr: aws_sqs_approximate_number_of_messages_visible > 500
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ingestion queue backlog is high"
+          description: "More than 500 studies are waiting for processing. Check for worker crashes or sudden traffic spikes."
+
+      # 5. Data Drift Detection
+      - alert: ModelOutputDrift
+        expr: abs(avg_over_time(urgency_score[1h]) - avg_over_time(urgency_score[1d])) > 0.15
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Significant drift in urgency scores detected"
+          description: "The average urgency score has shifted by >15% compared to the 24-hour baseline. Verify if patient population or image quality has changed."

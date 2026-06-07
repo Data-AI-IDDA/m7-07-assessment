@@ -1,0 +1,32 @@
+# Service Level Objectives (SLOs)
+version: 1.0
+service: medical-triage-assistant
+
+slos:
+  - name: availability
+    description: Percentage of successful 202 Accepted responses for ingestion.
+    target: 0.999
+    window: 28d
+    sli_type: request_rate
+    metric_source: ingress_gateway_logs
+    filter: "status_code < 500"
+
+  - name: triage_latency_p95
+    description: Time from study submission to urgency score availability in result store.
+    target: 4000ms
+    window: 28d
+    sli_type: latency
+    percentile: 0.95
+    metric_source: worker_process_duration_seconds
+
+  - name: model_staleness
+    description: Alert if the active model version in production is older than the latest signed-off version.
+    target: 0
+    window: 1h
+    sli_type: freshness
+
+  - name: regulatory_audit_integrity
+    description: Percentage of inferences successfully logged to the immutable audit trail.
+    target: 1.00
+    window: 28d
+    sli_type: compliance_integrity

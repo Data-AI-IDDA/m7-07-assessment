@@ -1,0 +1,12 @@
+{
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
+  "urgency_score": 0.94,
+  "findings": [
+    "Large right-sided tension pneumothorax",
+    "Mediastinal shift to the left"
+  ],
+  "model_metadata": {
+    "version": "2.4.1",
+    "processed_at": "2026-06-07T14:30:05Z"
+  }
+}
