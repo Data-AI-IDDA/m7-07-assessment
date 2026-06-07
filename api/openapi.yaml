@@ -1,0 +1,159 @@
+openapi: 3.1.0
+info:
+  title: B2C Retail Personalized Recommendation Service
+  version: 2.1.0
+  description: High-throughput, low-latency API for rendering user-personalized product recommendations on home-screen loads.
+paths:
+  /v1/recommendations:
+    post:
+      summary: Get Single-User Personalized Recommendations (Sync)
+      description: Returns top recommended product IDs for a specific user based on recent activity. Falls back to popularity data for cold starts.
+      operationId: getRecommendations
+      parameters:
+        - name: X-Correlation-ID
+          in: header
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: Unique identifier for tracking distributed request lineage.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecommendationRequest'
+      responses:
+        '200':
+          description: Successful recommendation generation.
+          headers:
+            X-Model-Version:
+              schema:
+                type: string
+              description: The exact model tag that generated this prediction set (e.g., v2.1.0).
+            X-From-Cache:
+              schema:
+                type: boolean
+              description: Indicates if upstream features were successfully read from the fast cache.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecommendationResponse'
+              examples:
+                successful_response:
+                  $ref: '#/components/examples/SuccessResponse'
+        '400':
+          $ref: '#/components/responses/400BadRequest'
+        '500':
+          $ref: '#/components/responses/500InternalError'
+
+  /v1/recommendations/batch:
+    post:
+      summary: Bulk Recommendation Retrieval (Batch Sync)
+      description: Process multiple user recommendation lookups efficiently in a single request.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - requests
+              properties:
+                requests:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/RecommendationRequest'
+                  maxItems: 50
+      responses:
+        '200':
+          description: Array of recommendations corresponding to the requested users.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RecommendationResponse'
+
+components:
+  schemas:
+    RecommendationRequest:
+      type: object
+      required:
+        - user_id
+      properties:
+        user_id:
+          type: string
+          example: "usr_8391024"
+        limit:
+          type: integer
+          default: 10
+          maximum: 20
+          example: 10
+    
+    RecommendationResponse:
+      type: object
+      required:
+        - user_id
+        - recommended_product_ids
+        - model_version
+        - status
+      properties:
+        user_id:
+          type: string
+          example: "usr_8391024"
+        recommended_product_ids:
+          type: array
+          items:
+            type: integer
+          example: [1024, 4481, 9923, 1102]
+        model_version:
+          type: string
+          example: "v2.1.0"
+        status:
+          type: string
+          enum: [PERSONALIZED, COLD_START_FALLBACK]
+          example: "PERSONALIZED"
+
+    ErrorPayload:
+      type: object
+      required:
+        - code
+        - message
+        - timestamp
+      properties:
+        code:
+          type: string
+          example: "INVALID_USER_ID"
+        message:
+          type: string
+          example: "The provided user_id does not conform to the expected format alphanumeric guidelines."
+        timestamp:
+          type: string
+          format: date-time
+          example: "2026-06-07T22:31:00Z"
+
+  responses:
+    400BadRequest:
+      description: Invalid request structure or missing mandatory fields.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorPayload'
+    500InternalError:
+      description: Internal service degradation or upstream timeouts.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorPayload'
+
+  examples:
+    SuccessResponse:
+      value:
+        user_id: "usr_8391024"
+        recommended_product_ids: [1024, 4481, 9923, 1102]
+        model_version: "v2.1.0"
+        status: "PERSONALIZED"

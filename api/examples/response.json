@@ -1,0 +1,17 @@
+{
+  "user_id": "usr_8391024",
+  "recommended_product_ids": [
+    1024,
+    4481,
+    9923,
+    1102,
+    5561,
+    2091,
+    8841,
+    3102,
+    991,
+    404
+  ],
+  "model_version": "v2.1.0",
+  "status": "PERSONALIZED"
+}
