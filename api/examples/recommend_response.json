@@ -1,0 +1,27 @@
+{
+  "user_id": "usr_94810284",
+  "recommendations": [
+    {
+      "product_id": "prod_104859",
+      "score": 0.9542
+    },
+    {
+      "product_id": "prod_229481",
+      "score": 0.8871
+    },
+    {
+      "product_id": "prod_774910",
+      "score": 0.8123
+    },
+    {
+      "product_id": "prod_330491",
+      "score": 0.7294
+    },
+    {
+      "product_id": "prod_091823",
+      "score": 0.6121
+    }
+  ],
+  "model_version": "v1.2.0",
+  "timestamp": "2026-06-07T19:30:00Z"
+}
