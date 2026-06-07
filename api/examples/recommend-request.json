@@ -1,0 +1,11 @@
+{
+  "user_id": "usr_7f3a9b2c",
+  "context": {
+    "surface": "home_screen",
+    "session_id": "sess_d4e5f6a7",
+    "platform": "ios",
+    "timestamp_utc": "2026-06-07T14:30:00Z"
+  },
+  "num_results": 20,
+  "exclude_item_ids": ["item_001", "item_002"]
+}

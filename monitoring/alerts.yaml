@@ -1,0 +1,211 @@
+groups:
+  - name: recommendation-service.slo.availability
+    interval: 30s
+    rules:
+      - alert: RecommendationSLO_AvailabilityFastBurn
+        expr: |
+          (
+            sum(rate(http_requests_total{service="recommendation",code=~"5.."}[1h]))
+            /
+            sum(rate(http_requests_total{service="recommendation"}[1h]))
+          ) > (14.4 * 0.001)
+          and
+          (
+            sum(rate(http_requests_total{service="recommendation",code=~"5.."}[6h]))
+            /
+            sum(rate(http_requests_total{service="recommendation"}[6h]))
+          ) > (14.4 * 0.001)
+        for: 2m
+        labels:
+          severity: page
+          team: ml-platform
+          slo: availability
+        annotations:
+          summary: "Recommendation service availability fast burn — P1"
+          description: "Error budget burning at 14.4× monthly rate. 1h error rate={{ $value | humanizePercentage }}. Immediate action required."
+          runbook: "https://wiki.internal/runbooks/recommendation/rollback"
+          dashboard: "https://grafana.internal/d/rec-slo-dashboard"
+
+      - alert: RecommendationSLO_AvailabilitySlowBurn
+        expr: |
+          (
+            sum(rate(http_requests_total{service="recommendation",code=~"5.."}[6h]))
+            /
+            sum(rate(http_requests_total{service="recommendation"}[6h]))
+          ) > (6.0 * 0.001)
+          and
+          (
+            sum(rate(http_requests_total{service="recommendation",code=~"5.."}[3d]))
+            /
+            sum(rate(http_requests_total{service="recommendation"}[3d]))
+          ) > (6.0 * 0.001)
+        for: 15m
+        labels:
+          severity: ticket
+          team: ml-platform
+          slo: availability
+        annotations:
+          summary: "Recommendation service availability slow burn"
+          description: "Error budget burning at 6× monthly rate over 6 h window. 6h error rate={{ $value | humanizePercentage }}."
+          runbook: "https://wiki.internal/runbooks/recommendation/rollback"
+
+  - name: recommendation-service.slo.latency
+    interval: 30s
+    rules:
+      - alert: RecommendationSLO_LatencyFastBurn
+        expr: |
+          (
+            1 - (
+              sum(rate(http_request_duration_seconds_bucket{service="recommendation",le="0.12"}[1h]))
+              /
+              sum(rate(http_request_duration_seconds_count{service="recommendation"}[1h]))
+            )
+          ) > (14.4 * 0.05)
+          and
+          (
+            1 - (
+              sum(rate(http_request_duration_seconds_bucket{service="recommendation",le="0.12"}[6h]))
+              /
+              sum(rate(http_request_duration_seconds_count{service="recommendation"}[6h]))
+            )
+          ) > (14.4 * 0.05)
+        for: 2m
+        labels:
+          severity: page
+          team: ml-platform
+          slo: latency_p95
+        annotations:
+          summary: "Recommendation service latency SLO fast burn — P1"
+          description: "Latency SLO burning at 14.4× monthly rate. Fraction of requests > 120 ms exceeds threshold."
+          runbook: "https://wiki.internal/runbooks/recommendation/rollback"
+
+      - alert: RecommendationSLO_LatencySlowBurn
+        expr: |
+          (
+            1 - (
+              sum(rate(http_request_duration_seconds_bucket{service="recommendation",le="0.12"}[6h]))
+              /
+              sum(rate(http_request_duration_seconds_count{service="recommendation"}[6h]))
+            )
+          ) > (6.0 * 0.05)
+          and
+          (
+            1 - (
+              sum(rate(http_request_duration_seconds_bucket{service="recommendation",le="0.12"}[3d]))
+              /
+              sum(rate(http_request_duration_seconds_count{service="recommendation"}[3d]))
+            )
+          ) > (6.0 * 0.05)
+        for: 15m
+        labels:
+          severity: ticket
+          team: ml-platform
+          slo: latency_p95
+        annotations:
+          summary: "Recommendation service latency SLO slow burn"
+          description: "Latency SLO burning at 6× monthly rate over 6 h window."
+          runbook: "https://wiki.internal/runbooks/recommendation/rollback"
+
+  - name: recommendation-service.model
+    interval: 60s
+    rules:
+      - alert: RecommendationModelVersionMismatch
+        expr: |
+          count(
+            count by (model_version) (
+              http_requests_total{service="recommendation",model_version=~".+"}
+            )
+          ) > 1
+        for: 5m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "Multiple model versions serving traffic simultaneously"
+          description: "More than one X-Model-Version value observed in traffic over the last 5 min. Expected during rolling deploys; escalate if sustained > 15 min."
+          dashboard: "https://grafana.internal/d/rec-slo-dashboard"
+
+      - alert: RecommendationModelVersionStale
+        expr: |
+          (time() - recommendation_model_loaded_timestamp_seconds) > 86400
+        for: 5m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "Recommendation model has not been updated in > 24 hours"
+          description: "Pod {{ $labels.pod }} is running a model loaded more than 24 h ago. Check if the nightly promotion pipeline ran."
+
+  - name: recommendation-service.features
+    interval: 300s
+    rules:
+      - alert: RecommendationRedisHitRateLow
+        expr: |
+          (
+            sum(rate(redis_keyspace_hits_total{service="recommendation"}[5m]))
+            /
+            (
+              sum(rate(redis_keyspace_hits_total{service="recommendation"}[5m]))
+              + sum(rate(redis_keyspace_misses_total{service="recommendation"}[5m]))
+            )
+          ) < 0.80
+        for: 10m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "Redis embedding cache hit rate below 80 %"
+          description: "Cache hit rate={{ $value | humanizePercentage }}. High miss rate means more cold-start responses. Check if nightly Spark refresh completed."
+
+      - alert: RecommendationFeatureDriftHigh
+        expr: |
+          recommendation_feature_psi_score{feature="user_embedding_norm"} > 0.2
+        for: 0m
+        labels:
+          severity: ticket
+          team: ml-platform
+        annotations:
+          summary: "User embedding distribution drift detected (PSI > 0.2)"
+          description: "PSI score={{ $value }} on feature={{ $labels.feature }}. Model may be operating on out-of-distribution inputs. Review recent data pipeline changes."
+          runbook: "https://wiki.internal/runbooks/recommendation/rollback"
+
+      - alert: RecommendationFeatureDriftCritical
+        expr: |
+          recommendation_feature_psi_score{feature="user_embedding_norm"} > 0.4
+        for: 0m
+        labels:
+          severity: page
+          team: ml-platform
+        annotations:
+          summary: "Critical feature drift — P1 page"
+          description: "PSI score={{ $value }} exceeds critical threshold 0.4. Rollback or disable personalization immediately."
+          runbook: "https://wiki.internal/runbooks/recommendation/rollback"
+
+  - name: recommendation-service.infrastructure
+    interval: 30s
+    rules:
+      - alert: RecommendationHighErrorRate
+        expr: |
+          sum(rate(http_requests_total{service="recommendation",code=~"5.."}[5m]))
+          /
+          sum(rate(http_requests_total{service="recommendation"}[5m]))
+          > 0.01
+        for: 2m
+        labels:
+          severity: page
+          team: ml-platform
+        annotations:
+          summary: "Recommendation service error rate > 1 %"
+          description: "5xx rate={{ $value | humanizePercentage }} over 5 min window."
+          runbook: "https://wiki.internal/runbooks/recommendation/rollback"
+
+      - alert: RecommendationPodsNotReady
+        expr: |
+          kube_deployment_status_replicas_unavailable{deployment="recommendation-service"} > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: ml-platform
+        annotations:
+          summary: "One or more recommendation service pods not ready"
+          description: "{{ $value }} pod(s) unavailable for > 5 min."

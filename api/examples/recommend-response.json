@@ -1,0 +1,16 @@
+{
+  "user_id": "usr_7f3a9b2c",
+  "items": [
+    { "item_id": "item_882", "score": 0.94, "rank": 1, "reason_code": "personalized" },
+    { "item_id": "item_441", "score": 0.87, "rank": 2, "reason_code": "personalized" },
+    { "item_id": "item_023", "score": 0.61, "rank": 3, "reason_code": "trending" },
+    { "item_id": "item_557", "score": 0.58, "rank": 4, "reason_code": "personalized" },
+    { "item_id": "item_319", "score": 0.52, "rank": 5, "reason_code": "cold_start_popular" }
+  ],
+  "metadata": {
+    "model_version": "v1.4.2-a1b2c3d4",
+    "serving_variant": "champion",
+    "inference_ms": 42.3,
+    "embedding_cache_hit": true
+  }
+}

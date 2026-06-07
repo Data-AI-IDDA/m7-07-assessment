@@ -1,0 +1,98 @@
+service: retail-recommendation-service
+version: "1.0"
+owner: ml-platform-team
+review_cadence: quarterly
+
+slos:
+  - id: availability
+    description: "Fraction of requests that receive a non-5xx response"
+    sli:
+      type: request_success_rate
+      metric: |
+        sum(rate(http_requests_total{service="recommendation",code!~"5.."}[5m]))
+        /
+        sum(rate(http_requests_total{service="recommendation"}[5m]))
+      good_events: "HTTP responses with status code 1xx–4xx"
+      total_events: "All HTTP requests"
+    objective: 0.999
+    error_budget_minutes_per_month: 43.8
+    burn_rate_alerts:
+      - window_short: 1h
+        window_long: 6h
+        burn_rate: 14.4
+        severity: page
+        description: "Consuming 14.4× the monthly error budget — P1 page"
+      - window_short: 6h
+        window_long: 3d
+        burn_rate: 6.0
+        severity: ticket
+        description: "Consuming 6× the monthly error budget over 6 h"
+
+  - id: latency_p95
+    description: "95th-percentile end-to-end response latency"
+    sli:
+      type: request_latency
+      metric: |
+        histogram_quantile(0.95,
+          sum(rate(http_request_duration_seconds_bucket{service="recommendation"}[5m]))
+          by (le)
+        )
+      threshold_seconds: 0.120
+      good_events: "Requests completing in <= 120 ms"
+      total_events: "All requests"
+    objective: 0.950
+    notes: "5 % of requests may exceed 120 ms — this is the allowed slow tail"
+    burn_rate_alerts:
+      - window_short: 1h
+        window_long: 6h
+        burn_rate: 14.4
+        severity: page
+      - window_short: 6h
+        window_long: 3d
+        burn_rate: 6.0
+        severity: ticket
+
+  - id: latency_p50
+    description: "Median response latency — informational, not a hard SLO"
+    sli:
+      type: request_latency
+      metric: |
+        histogram_quantile(0.50,
+          sum(rate(http_request_duration_seconds_bucket{service="recommendation"}[5m]))
+          by (le)
+        )
+      threshold_seconds: 0.060
+    objective: 0.950
+    informational: true
+    burn_rate_alerts: []
+
+  - id: cold_start_coverage
+    description: "Fraction of requests that receive at least one non-fallback recommendation"
+    sli:
+      type: event_based
+      metric: |
+        sum(rate(recommendations_served_total{variant!="fallback"}[5m]))
+        /
+        sum(rate(recommendations_served_total[5m]))
+      good_events: "Requests served by personalized model (not popularity fallback)"
+      total_events: "All recommendation requests"
+    objective: 0.85
+    notes: "Up to 15 % of requests may be served by the cold-start fallback"
+    burn_rate_alerts:
+      - window_short: 6h
+        window_long: 3d
+        burn_rate: 3.0
+        severity: ticket
+
+error_budget_policy:
+  freeze_condition: "Error budget for availability or latency_p95 exhausted > 50 % within the first 14 days of the month"
+  freeze_actions:
+    - "Block all non-critical deployments to the recommendation service"
+    - "Require explicit SRE sign-off for any schema or config change"
+    - "Schedule incident review before next deployment window"
+  resume_condition: "Error budget burn rate < 1× for 24 consecutive hours"
+
+reporting:
+  dashboard: "https://grafana.internal/d/rec-slo-dashboard"
+  weekly_digest: "#ml-platform-weekly"
+  monthly_review: true
