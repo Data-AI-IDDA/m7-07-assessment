@@ -1,0 +1,36 @@
+model:
+name: personalized-recommendation-model
+version: "1.0.0"
+
+ownership:
+owner: ml-platform-team
+approver: ml-lead
+
+training:
+training_dataset: retail-user-events-v1
+framework: scikit-learn
+training_date: "2026-06-07"
+
+metrics:
+precision_at_10: 0.84
+recall_at_10: 0.79
+ndcg_at_10: 0.82
+
+validation:
+status: approved
+validation_date: "2026-06-07"
+
+deployment:
+stage: production
+deployment_strategy: rolling-update
+container_image: recommendation-service:1.0.0
+
+monitoring:
+latency_target_ms: 120
+availability_target: 99.9%
+drift_monitoring: enabled
+
+lineage:
+source_data: retail-data-lake
+feature_store: recommendation-feature-store
+registry: mlflow

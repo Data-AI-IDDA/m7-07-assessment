@@ -1,0 +1,118 @@
+name: Deploy ML Recommendation Model
+
+on:
+  push:
+    branches:
+      - main
+
+  workflow_dispatch:
+
+env:
+  IMAGE_NAME: recommendation-service
+  REGISTRY: ghcr.io
+  MODEL_VERSION: 1.0.0
+
+jobs:
+
+  test:
+    name: Code Quality & Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: 3.12
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+
+      - name: Run unit tests
+        run: |
+          pytest tests/
+
+      - name: Lint code
+        run: |
+          flake8 src/
+
+  security_scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    needs: test
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run dependency scan
+        run: |
+          pip install safety
+          safety check
+
+      - name: Docker vulnerability scan
+        run: |
+          echo "Scanning Docker image for vulnerabilities"
+          # Placeholder for trivy or snyk scan
+
+  build:
+    name: Build Docker Image
+    runs-on: ubuntu-latest
+    needs: security_scan
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Log in to container registry
+        run: echo "Logging into registry..."
+
+      - name: Build Docker image
+        run: |
+          docker build -t $REGISTRY/$IMAGE_NAME:$MODEL_VERSION .
+
+      - name: Push Docker image
+        run: |
+          docker push $REGISTRY/$IMAGE_NAME:$MODEL_VERSION
+
+  staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    needs: build
+
+    steps:
+      - name: Deploy to Kubernetes (Staging)
+        run: |
+          echo "Deploying model $MODEL_VERSION to staging cluster"
+          kubectl set image deployment/recommendation-api \
+            recommendation-api=$REGISTRY/$IMAGE_NAME:$MODEL_VERSION -n staging
+
+  approval:
+    name: Manual Approval Gate
+    runs-on: ubuntu-latest
+    needs: staging
+
+    environment:
+      name: production-approval
+
+    steps:
+      - name: Await approval
+        run: echo "Waiting for manual approval before production deployment"
+
+  production:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    needs: approval
+
+    steps:
+      - name: Deploy to Kubernetes (Production)
+        run: |
+          kubectl set image deployment/recommendation-api \
+            recommendation-api=$REGISTRY/$IMAGE_NAME:$MODEL_VERSION -n production
+
+      - name: Verify rollout
+        run: |
+          kubectl rollout status deployment/recommendation-api -n production

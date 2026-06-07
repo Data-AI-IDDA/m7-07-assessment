@@ -1,0 +1,25 @@
+{
+  "job_id": "job-12345",
+  "status": "completed",
+  "result": {
+    "predictions": [
+      {
+        "user_id": "user_1",
+        "recommendations": [
+          { "rank": 1, "product_id": "p001", "score": 0.95 }
+        ]
+      },
+      {
+        "user_id": "user_2",
+        "recommendations": [
+          { "rank": 1, "product_id": "p009", "score": 0.88 }
+        ]
+      }
+    ],
+    "metadata": {
+      "request_id": "req-987654",
+      "model_version": "1.0.0",
+      "generated_at": "2026-06-07T18:30:00Z"
+    }
+  }
+}

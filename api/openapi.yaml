@@ -1,0 +1,388 @@
+openapi: 3.1.0
+
+info:
+  title: Recommendation Service API
+  version: 1.0.0
+  description: Production API for personalized product recommendations.
+
+paths:
+
+  /recommend:
+    post:
+      summary: Get recommendations for a single user
+
+      parameters:
+        - in: header
+          name: X-Request-ID
+          required: true
+          schema:
+            type: string
+
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecommendRequest'
+
+      responses:
+        "200":
+          description: Recommendations generated successfully
+
+          headers:
+            X-Request-ID:
+              schema:
+                type: string
+
+            X-Model-Version:
+              schema:
+                type: string
+
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecommendationResponse'
+
+        "404":
+          description: User not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /recommend/batch:
+    post:
+      summary: Get recommendations for multiple users
+
+      parameters:
+        - in: header
+          name: X-Request-ID
+          required: true
+          schema:
+            type: string
+
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchRecommendRequest'
+
+      responses:
+        "200":
+          description: Batch recommendations generated successfully
+
+          headers:
+            X-Request-ID:
+              schema:
+                type: string
+
+            X-Model-Version:
+              schema:
+                type: string
+
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchRecommendationResponse'
+
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /jobs:
+    post:
+      summary: Create asynchronous recommendation job
+
+      parameters:
+        - in: header
+          name: X-Request-ID
+          required: true
+          schema:
+            type: string
+
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchRecommendRequest'
+
+      responses:
+        "202":
+          description: Job accepted
+
+          headers:
+            X-Request-ID:
+              schema:
+                type: string
+
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobCreateResponse'
+
+  /jobs/{job_id}:
+    get:
+      summary: Get asynchronous job status and results
+
+      parameters:
+        - in: path
+          name: job_id
+          required: true
+          schema:
+            type: string
+            example: job-12345
+
+      responses:
+        "200":
+          description: Job status retrieved successfully
+
+          headers:
+            X-Request-ID:
+              schema:
+                type: string
+
+            X-Model-Version:
+              schema:
+                type: string
+
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobStatusResponse'
+
+        "404":
+          description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+        "500":
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+
+  schemas:
+
+    RecommendRequest:
+      type: object
+      required:
+        - user_id
+      properties:
+        user_id:
+          type: string
+          example: user_123
+
+        top_k:
+          type: integer
+          default: 10
+          minimum: 1
+          maximum: 50
+
+    BatchRecommendRequest:
+      type: object
+      required:
+        - users
+      properties:
+        users:
+          type: array
+          items:
+            type: object
+            required:
+              - user_id
+            properties:
+              user_id:
+                type: string
+                example: user_123
+
+        top_k:
+          type: integer
+          default: 10
+          minimum: 1
+          maximum: 50
+
+    Recommendation:
+      type: object
+      required:
+        - rank
+        - product_id
+        - score
+
+      properties:
+        rank:
+          type: integer
+          example: 1
+
+        product_id:
+          type: string
+          example: p001
+
+        score:
+          type: number
+          format: float
+          example: 0.95
+
+    ResponseMetadata:
+      type: object
+      required:
+        - request_id
+        - model_version
+        - recommendation_strategy
+        - generated_at
+
+      properties:
+        request_id:
+          type: string
+          example: req-123456
+
+        model_version:
+          type: string
+          example: 1.0.0
+
+        recommendation_strategy:
+          type: string
+          enum:
+            - personalized
+            - cold_start_fallback
+
+        generated_at:
+          type: string
+          format: date-time
+
+    RecommendationResponse:
+      type: object
+      required:
+        - recommendations
+        - metadata
+
+      properties:
+        recommendations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Recommendation'
+
+        metadata:
+          $ref: '#/components/schemas/ResponseMetadata'
+
+    UserPrediction:
+      type: object
+      required:
+        - user_id
+        - recommendations
+
+      properties:
+        user_id:
+          type: string
+          example: user_1
+
+        recommendations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Recommendation'
+
+    BatchRecommendationResponse:
+      type: object
+      required:
+        - predictions
+        - metadata
+
+      properties:
+        predictions:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserPrediction'
+
+        metadata:
+          $ref: '#/components/schemas/ResponseMetadata'
+
+    JobCreateResponse:
+      type: object
+      required:
+        - job_id
+        - status
+
+      properties:
+        job_id:
+          type: string
+          example: job-12345
+
+        status:
+          type: string
+          example: accepted
+
+        request_id:
+          type: string
+          example: req-987654
+
+    JobResult:
+      type: object
+      required:
+        - predictions
+        - metadata
+
+      properties:
+        predictions:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserPrediction'
+
+        metadata:
+          $ref: '#/components/schemas/ResponseMetadata'
+
+    JobStatusResponse:
+      type: object
+      required:
+        - job_id
+        - status
+
+      properties:
+        job_id:
+          type: string
+          example: job-12345
+
+        status:
+          type: string
+          enum:
+            - accepted
+            - processing
+            - completed
+            - failed
+
+        result:
+          $ref: '#/components/schemas/JobResult'
+
+    ErrorResponse:
+      type: object
+      required:
+        - error_code
+        - message
+        - request_id
+
+      properties:
+        error_code:
+          type: string
+          example: USER_NOT_FOUND
+
+        message:
+          type: string
+          example: User does not exist
+
+        request_id:
+          type: string
+          example: req-123456
