@@ -1,0 +1,33 @@
+groups:
+  - name: recommendation-service-alerts
+    rules:
+      # 1. Critical Burn Rate Alert (Consuming 2% of our error budget in a single hour)
+      - alert: RecommendationErrorBudgetBurnRapid
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[1h])) 
+          / 
+          sum(rate(http_requests_total[1h])) 
+          > (0.005 * 14.4)
+        for: 2m
+        labels:
+          severity: critical
+          tier: tier-1
+        annotations:
+          summary: "High error budget burn rate detected on recommendation cluster"
+          description: "The 1-hour error budget burn rate has breached 14.4x, indicating that 2% of the monthly availability budget (99.5%) is being consumed in under an hour."
+
+      # 2. Model Version Mismatch Warning Alert (Ties into our X-Model-Version API header)
+      - alert: ModelVersionMismatchDetected
+        expr: |
+          sum by (expected_version, deployed_version) (
+            rate(api_gateway_route_version_total[5m]) 
+            != 
+            rate(model_inference_header_version_total[5m])
+          ) > 0
+        for: 5m
+        labels:
+          severity: warning
+          tier: tier-1
+        annotations:
+          summary: "Model version mismatch between API Gateway routing and cluster pods"
+          description: "The API Gateway is routing traffic to a specific version, but the active inference container is returning a different X-Model-Version header. Check recent CI/CD deployments or stuck canary rollouts immediately."

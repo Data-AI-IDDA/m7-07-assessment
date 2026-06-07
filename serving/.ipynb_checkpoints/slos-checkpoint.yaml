@@ -1,0 +1,33 @@
+# Service Level Objectives (SLOs) Configuration
+# Context: Scenario X Production Recommendation Engine
+version: service/v1alpha
+metadata:
+  name: recommendation-engine-slos
+  labels:
+    tier: tier-1
+    service: inference-service
+spec:
+  objectives:
+    - name: inference-availability
+      description: "Percentage of successful non-5xx responses over a rolling 30-day window."
+      indicator:
+        prometheus_metric: "rate(http_requests_total{status!~'5..'}[5m]) / rate(http_requests_total[5m])"
+      target: 0.995 # 99.5% Availability Guardrail
+      window: 30d
+
+    - name: inference-tail-latency
+      description: "Tail latency budget for successful sync recommendations."
+      indicator:
+        prometheus_metric: "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))"
+      target: 0.100 # <= 100ms inside the application cluster (leaving 20ms buffer for transit/gateway)
+      window: 30d
+
+  error_budget_burn_rate_policies:
+    - window: 1h
+      burn_rate_threshold: 14.4
+      severity: critical
+      action: "page_on_call"
+    - window: 6h
+      burn_rate_threshold: 6.0
+      severity: warning
+      action: "slack_alert"

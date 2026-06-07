@@ -1,0 +1,69 @@
+```yaml
+# Model Registry Declarative Configuration Specification
+# Version: 1.0.0
+# Target Environment: Production (Scenario X - Recommendations)
+
+model_metadata:
+  model_name: "two-tower-retail-rec"
+  model_description: "Two-Tower neural network providing real-time personalized product recommendations based on a rolling 30-day window of user actions."
+  owner_team: "eCommerce-Personalization-ML"
+  primary_contact: "ml-ops-alerts@retailcompany.com"
+
+versions:
+  - version: "v2.1.0"
+    git_commit_sha: "8fbc4d201a35749f99d638ba4cf0bc973e8a4bb2"
+    framework: "onnxruntime"
+    framework_version: "1.17.1"
+    artifact_uri: "s3://production-ml-registry/two-tower-retail-rec/v2.1.0/model.onnx"
+    input_schema:
+      - name: "user_id"
+        type: "string"
+        description: "Unique identifier for the active user"
+      - name: "last_30d_browsed_item_ids"
+        type: "array"
+        items: "integer"
+        description: "Array of up to 50 unique product category IDs viewed recently"
+      - name: "last_30d_purchased_item_ids"
+        type: "array"
+        items: "integer"
+        description: "Array of product IDs purchased in the last 30 days"
+    output_schema:
+      - name: "recommended_product_ids"
+        type: "array"
+        items: "integer"
+        max_items: 10
+        description: "Top 10 recommended product identifiers ordered by descending scoring probability"
+      - name: "scores"
+        type: "array"
+        items: "float"
+        max_items: 10
+        description: "Raw prediction logits corresponding to each recommended item"
+
+    lifecycle_gates:
+      offline_evaluation:
+        status: "PASSED"
+        evaluated_at: "2026-06-05T14:22:18Z"
+        evaluator_job_url: "https://jenkins.internal.retail.com/job/ml-eval/442"
+        metrics:
+          target_recall_at_10: 0.285
+          actual_recall_at_10: 0.294
+          target_ndcg_at_10: 0.420
+          actual_ndcg_at_10: 0.431
+        approver: "lead-data-scientist@retailcompany.com"
+
+      staging_verification:
+        status: "PASSED"
+        verified_at: "2026-06-06T09:11:05Z"
+        ci_pipeline_url: "https://github.com/retail/ml-service/actions/runs/9982312"
+        load_test_results:
+          simulated_load_rps: 800
+          measured_p95_latency_ms: 88.4
+          measured_error_rate: 0.0001
+        approver: "mlops-platform-engineer@retailcompany.com"
+
+      production_deployment_gate:
+        status: "APPROVED"
+        transitioned_at: "2026-06-07T10:15:00Z"
+        current_status: "PRODUCTION_CANARY" 
+        canary_weight_percentage: 5.0
+        authorized_by: "release-manager-override@retailcompany.com"
