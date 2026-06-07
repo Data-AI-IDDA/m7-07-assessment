@@ -1,0 +1,174 @@
+openapi: 3.1.0
+info:
+  title: Predictive Maintenance Sensor API (Scenario Y)
+  version: 1.0.0
+  description: Hybrid API for industrial sensor failure prediction.
+paths:
+  /predict:
+    post:
+      summary: Real-time prediction for critical tier sensors
+      parameters:
+        - name: X-Model-Version
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SensorPayload'
+      responses:
+        '200':
+          description: Prediction successful
+          headers:
+            X-Model-Version:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PredictionResult'
+        '400':
+          description: Invalid request payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Payload schema validation failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server or model execution error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /predict/batch:
+    post:
+      summary: High-throughput batch prediction injection
+      parameters:
+        - name: X-Model-Version
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/SensorPayload'
+      responses:
+        '202':
+          description: Batch job accepted for asynchronous processing
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job_id:
+                    type: string
+                  status:
+                    type: string
+                  poll_url:
+                    type: string
+        '400':
+          description: Invalid batch format
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /jobs/{job_id}:
+    get:
+      summary: Check asynchronous status of a submitted batch prediction job
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Job status retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job_id:
+                    type: string
+                  status:
+                    type: string
+                    enum: [PENDING, PROCESSING, COMPLETED, FAILED]
+                  processed_records:
+                    type: integer
+                  failed_records:
+                    type: integer
+        '404':
+          description: Job identity identifier not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /health:
+    get:
+      summary: Container infrastructure healthcheck
+      responses:
+        '200':
+          description: Service operational with baseline version reporting
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                  model_version:
+                    type: string
+components:
+  schemas:
+    SensorPayload:
+      type: object
+      required:
+        - sensor_id
+        - vibration_hz
+        - vibration_amplitude
+        - temperature_celsius
+      properties:
+        sensor_id:
+          type: string
+        vibration_hz:
+          type: number
+        vibration_amplitude:
+          type: number
+        temperature_celsius:
+          type: number
+    PredictionResult:
+      type: object
+      properties:
+        sensor_id:
+          type: string
+        failure_probability:
+          type: number
+        prediction_class:
+          type: integer
+    ErrorResponse:
+      type: object
+      required:
+        - code
+        - message
+        - timestamp
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        timestamp:
+          type: string
