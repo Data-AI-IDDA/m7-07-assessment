@@ -1,0 +1,79 @@
+model_name: "retail-home-recommendations"
+description: "Two-tower deep learning embedding model for mobile home-screen personalization."
+owner: "recs-data-team"
+maintained_by: "mlops-on-call@company.com"
+
+framework:
+  name: "onnx"
+  version: "1.16"
+  runtime: "onnxruntime-gpu"
+
+storage:
+  s3_uri: "s3://prod-mlops-registry/models/recommendations/"
+  artifact_format: "model.onnx"
+
+versioning:
+  scheme: "semver"
+  current_production_version: "2.4.0"
+  x_model_version_header: "v2.4.0"
+
+lineage:
+  training_dataset_id: "dataset_v3_2026_06_01"
+  git_commit_sha: "7d8a2b3c4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b"
+  pipeline_run_id: "airflow_run_20260601_0400"
+
+validation_gates:
+  accuracy_threshold:
+    metric: "NDCG@10"
+    baseline: 0.65
+    target: ">= 0.68"
+  latency_gate:
+    metric: "p95_inference_ms"
+    environment: "staging-load-test"
+    max_allowed: 45
+  security_gate:
+    vulnerability_scan: "passed"
+    license_check: "approved"
+
+approvers:
+  lead_data_scientist: "ds-lead@company.com"
+  mlops_engineer: "mlops-lead@company.com"model_name: "retail-home-recommendations"
+description: "Two-tower deep learning embedding model for mobile home-screen personalization."
+owner: "recs-data-team"
+maintained_by: "mlops-on-call@company.com"
+
+framework:
+  name: "onnx"
+  version: "1.16"
+  runtime: "onnxruntime-gpu"
+
+storage:
+  s3_uri: "s3://prod-mlops-registry/models/recommendations/"
+  artifact_format: "model.onnx"
+
+versioning:
+  scheme: "semver"
+  current_production_version: "2.4.0"
+  x_model_version_header: "v2.4.0"
+
+lineage:
+  training_dataset_id: "dataset_v3_2026_06_01"
+  git_commit_sha: "7d8a2b3c4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b"
+  pipeline_run_id: "airflow_run_20260601_0400"
+
+validation_gates:
+  accuracy_threshold:
+    metric: "NDCG@10"
+    baseline: 0.65
+    target: ">= 0.68"
+  latency_gate:
+    metric: "p95_inference_ms"
+    environment: "staging-load-test"
+    max_allowed: 45
+  security_gate:
+    vulnerability_scan: "passed"
+    license_check: "approved"
+
+approvers:
+  lead_data_scientist: "ds-lead@company.com"
+  mlops_engineer: "mlops-lead@company.com"
