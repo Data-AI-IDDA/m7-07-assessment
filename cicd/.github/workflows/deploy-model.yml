@@ -1,0 +1,163 @@
+name: deploy-model
+
+# Multi-stage, dependency-chained pipeline for the recsys-ranker service.
+# Image tag scheme MUST match lifecycle/model-registry.yaml:
+#   recsys-ranker-<modelVersion>-<gitSha7>   (modelVersion == X-Model-Version)
+# Production deploy is environment-gated (manual approval via GitHub Environment).
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_version:
+        description: "Model version to build/deploy (semver, e.g. v2.3.1)"
+        required: true
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write          # OIDC to cloud, no long-lived keys
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: org/recsys-ranker
+  MODEL_NAME: recsys-ranker
+
+jobs:
+  # 1) Static quality + contract checks ---------------------------------------
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint Python
+        run: pipx run ruff check app/
+      - name: Lint OpenAPI (must be 3.1, lint-clean)
+        run: npx --yes @stoplight/spectral-cli lint api/openapi.yaml --fail-severity warn
+      - name: Lint Dockerfile
+        run: docker run --rm -i hadolint/hadolint < container/Dockerfile
+
+  # 2) Unit + contract tests --------------------------------------------------
+  test:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - name: Unit tests
+        run: pytest -q --cov=app --cov-fail-under=80
+      - name: Schema/contract tests (responses validate against openapi.yaml)
+        run: pytest -q tests/contract
+
+  # 3) Resolve version + build/scan image -------------------------------------
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+      image_ref: ${{ steps.meta.outputs.image_ref }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve model version + artifact from registry
+        id: reg
+        run: |
+          MV="${{ github.event.inputs.model_version || 'v0.0.0' }}"
+          echo "model_version=$MV" >> "$GITHUB_OUTPUT"
+          # In real life: query the registry API for artifact URI + sha256 by model_version.
+          echo "artifact_uri=s3://recsys-models/${MODEL_NAME}/$MV/model.tar.zst" >> "$GITHUB_OUTPUT"
+          echo "artifact_sha=$(aws s3 cp s3://recsys-models/${MODEL_NAME}/$MV/model.sha256 - )" >> "$GITHUB_OUTPUT"
+
+      - name: Compute image tag (== registry scheme)
+        id: meta
+        run: |
+          SHA7="$(git rev-parse --short=7 HEAD)"
+          TAG="recsys-ranker-${{ steps.reg.outputs.model_version }}-${SHA7}"
+          echo "image_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "image_ref=${REGISTRY}/${IMAGE_NAME}:$TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build image (model baked in)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: container/Dockerfile
+          load: true
+          tags: ${{ steps.meta.outputs.image_ref }}
+          build-args: |
+            MODEL_VERSION=${{ steps.reg.outputs.model_version }}
+            MODEL_ARTIFACT_URI=${{ steps.reg.outputs.artifact_uri }}
+            MODEL_SHA256=${{ steps.reg.outputs.artifact_sha }}
+
+      - name: Security scan (fail on HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          image-ref: ${{ steps.meta.outputs.image_ref }}
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          ignore-unfixed: true
+
+      - name: Push image
+        run: docker push ${{ steps.meta.outputs.image_ref }}
+
+      - name: Register version as staging
+        run: |
+          ./scripts/registry.sh register \
+            --model "${MODEL_NAME}" \
+            --version "${{ steps.reg.outputs.model_version }}" \
+            --image-tag "${{ steps.meta.outputs.image_tag }}" \
+            --status staging
+
+  # 4) Deploy to staging + load smoke (gate G2) -------------------------------
+  deploy-staging:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy to staging
+        run: ./scripts/deploy.sh --env staging --image ${{ needs.build.outputs.image_ref }}
+      - name: Integration tests
+        run: pytest -q tests/integration --base-url "$STAGING_URL"
+      - name: Load smoke (subset of load-test-plan.md thresholds)
+        run: |
+          k6 run --quiet \
+            -e TARGET_URL="$STAGING_URL" \
+            --vus 50 --duration 3m \
+            serving/k6/smoke.js
+          # k6 thresholds enforce p95<120, p99<200, error rate<0.5% (G2)
+
+  # 5) Production deploy — environment-gated (manual approval = gate G3) -------
+  deploy-production:
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment: production        # GitHub Environment requires reviewers: ml-lead + serving-oncall-lead
+    steps:
+      - uses: actions/checkout@v4
+      - name: Promote registry -> production-canary
+        run: |
+          ./scripts/registry.sh promote \
+            --model "${MODEL_NAME}" \
+            --image-tag "${{ needs.build.outputs.image_tag }}" \
+            --status production-canary
+      - name: Canary deploy (5%)
+        run: ./scripts/deploy.sh --env production --image ${{ needs.build.outputs.image_ref }} --canary 5
+      - name: Watch canary SLOs (auto-rollback on breach)
+        run: ./scripts/canary-watch.sh --image-tag ${{ needs.build.outputs.image_tag }} --duration 30m
+        # canary-watch reads the same alert thresholds as monitoring/alerts.yaml;
+        # on breach it calls scripts/rollback.sh (see runbooks/rollback.md).
+      - name: Promote to 100% + registry production
+        run: |
+          ./scripts/deploy.sh --env production --image ${{ needs.build.outputs.image_ref }} --canary 100
+          ./scripts/registry.sh promote \
+            --model "${MODEL_NAME}" \
+            --image-tag "${{ needs.build.outputs.image_tag }}" \
+            --status production

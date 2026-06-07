@@ -1,0 +1,13 @@
+{
+  "_comment": "Structured error (application/problem+json) returned on 422 validation failure.",
+  "type": "https://errors.example.com/validation",
+  "title": "Request validation failed",
+  "status": 422,
+  "detail": "One or more fields are invalid.",
+  "instance": "/v1/recommendations",
+  "requestId": "req_7d3b2a",
+  "errors": [
+    { "field": "numResults", "message": "must be <= 100" },
+    { "field": "context.surface", "message": "must be one of [home, search, pdp, cart]" }
+  ]
+}

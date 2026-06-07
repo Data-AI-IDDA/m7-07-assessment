@@ -1,0 +1,100 @@
+# Model Registry specification — Scenario X (Personalized recommendations)
+# The registry is the single source of truth for which model version is "production".
+# Only the CI/CD pipeline (cicd/.github/workflows/deploy-model.yml) may set status=production*.
+
+registry:
+  name: recsys-model-registry
+  backend:
+    metadata_db: postgres            # version metadata + lineage
+    artifact_store: s3://recsys-models   # immutable artifacts, referenced by digest
+  model_name: recsys-ranker
+
+  # ---- Tagging scheme (MUST match CI image tags and X-Model-Version header) ----
+  # modelVersion is semver. The built image tag and the response header derive from it.
+  naming:
+    model_version_format: "v{MAJOR}.{MINOR}.{PATCH}"          # e.g. v2.3.1
+    image_tag_format: "recsys-ranker-{modelVersion}-{gitSha7}" # e.g. recsys-ranker-v2.3.1-a1b2c3d
+    response_header: "X-Model-Version"                          # value = modelVersion, e.g. v2.3.1
+
+  # ---- Lifecycle states (see lifecycle.md) ----
+  statuses: [staging, production-canary, production, archived, rejected]
+
+  # ---- Required lineage fields per version ----
+  required_fields:
+    - model_version
+    - image_digest          # sha256 of the baked image (immutability anchor)
+    - image_tag
+    - git_sha               # training + serving code commit
+    - training_dataset_snapshot
+    - training_data_range    # e.g. 2026-04-01..2026-05-31
+    - feature_pipeline_version
+    - candidate_index_version
+    - offline_metrics        # map: nDCG@10, recall@50, coldstart_coverage
+    - created_at
+    - created_by
+    - status
+    - approvals              # list of {gate, approver_role, approver, ts}
+    - supersedes             # model_version or null
+    - superseded_by          # model_version or null
+
+  # ---- Promotion rules (gates enforced before a status transition) ----
+  promotion_gates:
+    to_staging:
+      gate: G1
+      automated: true
+      requires:
+        - "offline_metrics.nDCG@10 >= baseline.nDCG@10"
+        - "offline_metrics.recall@50 >= baseline.recall@50"
+        - "offline_metrics.coldstart_coverage >= 0.95"
+    to_production_canary:
+      gate: G3
+      automated: false
+      min_approvals: 2
+      approver_roles: [ml-lead, serving-oncall-lead]
+      requires: [G1_passed, G2_passed]
+    to_production:
+      gate: G4
+      automated: false        # auto-rollback safety net is automated; promotion is human
+      approver_roles: [ml-lead]
+      requires: ["canary_slos_held_24h", "canary_kpi_not_worse_than_control"]
+
+  retention:
+    keep_last_n_archived: 10
+    always_keep: "any version that was ever status=production"   # rollback targets stay pullable
+
+# ---- Example entries ----
+versions:
+  - model_version: v2.3.1
+    image_tag: recsys-ranker-v2.3.1-a1b2c3d
+    image_digest: sha256:9f1c...d4e2
+    git_sha: a1b2c3d
+    training_dataset_snapshot: ds-2026-06-02-001
+    training_data_range: 2026-05-03..2026-06-02
+    feature_pipeline_version: fp-7
+    candidate_index_version: ci-2026-06-03
+    offline_metrics: { "nDCG@10": 0.412, "recall@50": 0.631, "coldstart_coverage": 0.97 }
+    created_at: 2026-06-04T09:12:00Z
+    created_by: ci-bot
+    status: production
+    approvals:
+      - { gate: G3, approver_role: ml-lead, approver: i.ahmadova, ts: 2026-06-04T14:00:00Z }
+      - { gate: G3, approver_role: serving-oncall-lead, approver: r.ibrahimov, ts: 2026-06-04T14:05:00Z }
+      - { gate: G4, approver_role: ml-lead, approver: i.ahmadova, ts: 2026-06-05T15:30:00Z }
+    supersedes: v2.3.0
+    superseded_by: null
+
+  - model_version: v2.3.0
+    image_tag: recsys-ranker-v2.3.0-f0e9d8c
+    image_digest: sha256:1a2b...ff00
+    git_sha: f0e9d8c
+    training_dataset_snapshot: ds-2026-05-20-001
+    training_data_range: 2026-04-20..2026-05-20
+    feature_pipeline_version: fp-7
+    candidate_index_version: ci-2026-05-21
+    offline_metrics: { "nDCG@10": 0.404, "recall@50": 0.628, "coldstart_coverage": 0.96 }
+    created_at: 2026-05-22T08:00:00Z
+    created_by: ci-bot
+    status: archived            # previous production — retained as rollback target
+    approvals: []
+    supersedes: v2.2.4
+    superseded_by: v2.3.1

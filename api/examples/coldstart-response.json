@@ -1,0 +1,10 @@
+{
+  "userId": "anon_2f9c4e",
+  "modelVersion": "v2.3.1",
+  "coldStart": true,
+  "recommendations": [
+    { "itemId": "sku_90001", "score": 0.655, "rank": 1 },
+    { "itemId": "sku_90014", "score": 0.641, "rank": 2 },
+    { "itemId": "sku_90220", "score": 0.620, "rank": 3 }
+  ]
+}
