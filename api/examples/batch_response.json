@@ -1,0 +1,46 @@
+{
+  "results": [
+    {
+      "user_id": "usr_94810284",
+      "recommendations": [
+        {
+          "product_id": "prod_104859",
+          "score": 0.9542
+        },
+        {
+          "product_id": "prod_229481",
+          "score": 0.8871
+        }
+      ],
+      "model_version": "v1.2.0",
+      "timestamp": "2026-06-07T19:30:00Z"
+    },
+    {
+      "user_id": "usr_11029482",
+      "recommendations": [
+        {
+          "product_id": "prod_882948",
+          "score": 0.9102
+        },
+        {
+          "product_id": "prod_339102",
+          "score": 0.7911
+        }
+      ],
+      "model_version": "v1.2.0",
+      "timestamp": "2026-06-07T19:30:00Z"
+    },
+    {
+      "user_id": "usr_77284910",
+      "recommendations": [
+        {
+          "product_id": "prod_104859",
+          "score": 0.8210
+        }
+      ],
+      "model_version": "v1.2.0",
+      "timestamp": "2026-06-07T19:30:00Z"
+    }
+  ],
+  "model_version": "v1.2.0"
+}

@@ -1,0 +1,297 @@
+openapi: 3.1.0
+info:
+  title: Personalized Product Recommendation Service API
+  description: |
+    Low-latency product recommendation API for B2C retail home-screen load.
+    Supports real-time sync inference, batch inference, and async task creation.
+  version: 1.0.0
+servers:
+  - url: https://api.retail.example.com
+    description: Production gateway
+paths:
+  /v1/recommend:
+    get:
+      summary: Retrieve real-time recommendations for a single user
+      description: |
+        Retrieves personalized recommendations using the user's historical features 
+        and real-time context. Returns the model version via `X-Model-Version`.
+      parameters:
+        - name: user_id
+          in: query
+          required: true
+          description: Unique identifier of the retail customer
+          schema:
+            type: string
+            example: "usr_94810284"
+        - name: X-Correlation-ID
+          in: header
+          required: false
+          description: Unique UUID to trace requests across microservices
+          schema:
+            type: string
+            format: uuid
+            example: "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+      responses:
+        '200':
+          description: Successful recommendation generation
+          headers:
+            X-Model-Version:
+              description: Semantic version of the model that scored the candidates
+              schema:
+                type: string
+                example: "v1.2.0"
+            X-Correlation-ID:
+              description: Echoed request correlation ID
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecommendationResponse'
+        '400':
+          description: Invalid request parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '500':
+          description: Internal server error or feature store timeout
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /v1/recommend/batch:
+    post:
+      summary: Batch retrieve recommendations for multiple users
+      description: Processes recommendation requests for multiple users in a single synchronous payload.
+      parameters:
+        - name: X-Correlation-ID
+          in: header
+          required: false
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchRecommendationRequest'
+      responses:
+        '200':
+          description: Successful batch response
+          headers:
+            X-Model-Version:
+              schema:
+                type: string
+            X-Correlation-ID:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchRecommendationResponse'
+        '400':
+          description: Invalid batch request parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '500':
+          description: Internal server error during batch processing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /v1/recommend/async:
+    post:
+      summary: Async recommendation task creation
+      description: Triggers background recommendation generation tasks (e.g., for large-scale campaigns).
+      parameters:
+        - name: X-Correlation-ID
+          in: header
+          required: false
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BatchRecommendationRequest'
+      responses:
+        '202':
+          description: Task accepted for background processing
+          headers:
+            X-Correlation-ID:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AsyncTaskResponse'
+        '400':
+          description: Invalid async request parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '500':
+          description: Internal server error during async task creation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /health:
+    get:
+      summary: Liveness and Readiness Probe
+      description: Verifies database connectivity and model availability.
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "healthy"
+                  model_version:
+                    type: string
+                    example: "v1.2.0"
+                  redis_connected:
+                    type: boolean
+                    example: true
+        '503':
+          description: Service is unhealthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "unhealthy"
+                  reason:
+                    type: string
+                    example: "Redis connection timed out"
+
+components:
+  schemas:
+    RecommendationResponse:
+      type: object
+      required:
+        - user_id
+        - recommendations
+        - model_version
+        - timestamp
+      properties:
+        user_id:
+          type: string
+          example: "usr_94810284"
+        recommendations:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecommendationItem'
+        model_version:
+          type: string
+          example: "v1.2.0"
+        timestamp:
+          type: string
+          format: date-time
+          example: "2026-06-07T19:30:00Z"
+
+    RecommendationItem:
+      type: object
+      required:
+        - product_id
+        - score
+      properties:
+        product_id:
+          type: string
+          example: "prod_104859"
+        score:
+          type: number
+          format: float
+          example: 0.9542
+
+    BatchRecommendationRequest:
+      type: object
+      required:
+        - user_ids
+      properties:
+        user_ids:
+          type: array
+          items:
+            type: string
+          example: ["usr_94810284", "usr_11029482", "usr_77284910"]
+
+    BatchRecommendationResponse:
+      type: object
+      required:
+        - results
+        - model_version
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecommendationResponse'
+        model_version:
+          type: string
+          example: "v1.2.0"
+
+    AsyncTaskResponse:
+      type: object
+      required:
+        - task_id
+        - status
+        - status_url
+      properties:
+        task_id:
+          type: string
+          format: uuid
+          example: "e6f47b2c-619f-431f-b52e-ec5f9c5d0124"
+        status:
+          type: string
+          example: "PENDING"
+        status_url:
+          type: string
+          format: uri
+          example: "https://api.retail.example.com/v1/tasks/e6f47b2c-619f-431f-b52e-ec5f9c5d0124"
+
+    ProblemDetails:
+      type: object
+      required:
+        - type
+        - title
+        - status
+        - detail
+        - instance
+      properties:
+        type:
+          type: string
+          format: uri
+          description: URI identifying the problem type (matches RFC 7807)
+          example: "https://api.retail.example.com/errors/validation-error"
+        title:
+          type: string
+          description: Short, human-readable summary of the problem type
+          example: "Invalid Request Parameters"
+        status:
+          type: integer
+          description: HTTP status code
+          example: 400
+        detail:
+          type: string
+          description: Explanation of the specific error occurrence
+          example: "Parameter 'user_id' cannot be empty or contain non-alphanumeric characters."
+        instance:
+          type: string
+          format: uri
+          description: URI reference identifying the specific error instance
+          example: "/v1/recommend?user_id="

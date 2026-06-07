@@ -1,128 +1,84 @@
-![logo_ironhack_blue 7](https://user-images.githubusercontent.com/23629340/40541063-a07a0a8a-601a-11e8-91b5-2f13e4e6b441.png)
+# B2C Recommendation System: MLOps System Dossier
 
-# Assessment | Design & Ship an MLOps System
+This repository presents a production-grade MLOps system design and configuration dossier for **Scenario X (Personalized in-app recommendations)**. The system delivers real-time, personalized product recommendations on home-screen loads under high-scale traffic. It leverages an online inference pattern using a multi-worker FastAPI service that retrieves user feature aggregations (browsing and purchase history) from a low-latency Redis Feature Store, scores candidate items using a LightGBM model, and filters out-of-stock items, guaranteeing a sub-120 ms end-to-end p95 response time for 800 RPS peak load.
 
-## Overview
+---
 
-You will produce a complete MLOps design dossier for a fresh business scenario, integrating every artifact you've practiced this week. The deliverable is a single repository that another team could pick up on Monday and start building from. No model training, no notebooks — this is a systems and operations exercise.
+## 1. Core Architecture Diagram
 
-The assessment covers the full Unit 7 arc: architecture → lifecycle → packaging → API contract → capacity & SLOs → CI/CD & monitoring. You will reuse every skill from the week's labs.
+The system decouples real-time inference serving from high-throughput historical event processing using a dual-path (online/offline) architecture pattern.
 
-**Time budget:** Friday class. **Submission deadline:** Sunday 7 Jun 2026, 23:59 local time.
+```mermaid
+graph TD
+    Client[Mobile App Client] -->|GET /v1/recommend| Gateway[API Gateway / Envoy]
+    Gateway -->|A/B Routing| RecService[FastAPI Inference Service]
+    
+    subgraph Online Serving
+        RecService -->|1. Fetch Features| Redis[(Redis Feature Store)]
+        RecService -->|2. Score Candidates| Model[LightGBM Model Engine]
+        RecService -->|3. Filter Out-of-Stock| Filter[Business Filtering]
+    end
 
-## Learning Goals Verified
+    Client -->|4. Behavioral Events| Kafka[Kafka Event Bus]
+    Kafka -->|5. Aggregate| Flink[Flink Stream Job]
+    Flink -->|6. Update Features| Redis
+    Flink -->|7. Archive| S3[(Historical Data Store)]
 
-This assessment verifies that you can:
-
-- Translate a business scenario into a defensible architecture
-- Specify the MLOps lifecycle and registry that surrounds a production model
-- Package a containerized inference service with a slim, secure image
-- Author a complete API contract (OpenAPI 3.1) with sync, batch, and async endpoints
-- Plan capacity, SLOs, and a meaningful load test
-- Wire up CI/CD and monitoring with explicit gates and burn-rate alerts
-- Write a rollback runbook a tired on-call could execute
-
-## Pick One Scenario
-
-You **must** pick a scenario you did **not** use in earlier labs. Choose one:
-
-### Scenario X — Personalized in-app recommendations (B2C retail)
-
-A mobile retail app needs personalized product recommendations rendered on every home-screen load. ~800 RPS at peak, p95 latency budget 120 ms end-to-end. Personalization signals include the user's last 30 days of browsing and purchases. Cold-start users (no history) must still get reasonable recommendations. The product team will run A/B tests against the model continuously.
-
-### Scenario Y — Predictive maintenance for industrial sensors (B2B IoT)
-
-A factory automation product ingests vibration and temperature time-series from ~50,000 industrial sensors. The model predicts which sensors will fail in the next 72 hours. Decisions are made by maintenance schedulers reviewing a daily report; a small subset of critical sensors needs near-real-time alerting (<5 minutes from anomaly to alert). Data arrives via MQTT to a cloud ingestion layer.
-
-### Scenario Z — Medical-imaging triage assistant (B2B healthcare)
-
-A radiology workflow tool routes chest X-ray studies to radiologists based on a model's urgency score. ~30 studies/minute average, 100/minute peak. Each study can be up to 80 MB across multiple DICOM slices. p95 latency budget 4 seconds. **Regulated environment** — every prediction must be auditable; model promotion requires sign-off; data residency rules apply.
-
-## Deliverables
-
-Your submission is a single Git repository with this structure:
-
-```
-README.md                          # 1-page navigation + executive summary
-architecture/
-  architecture.md                  # diagram (Mermaid or PNG + source)
-  JUSTIFICATION.md                 # pattern choice and trade-offs
-  adr/
-    0001-<slug>.md                 # the single most consequential trade-off
-    0002-<slug>.md                 # one more
-lifecycle/
-  lifecycle.md                     # end-to-end diagram
-  model-registry.yaml              # registry spec
-container/
-  Dockerfile                       # multi-stage; will not be built, but must be reviewable
-  README.md                        # image plan: bake-vs-mount, base, size estimate
-api/
-  openapi.yaml                     # full 3.1 spec, lint-clean
-  examples/                        # sample request/response payloads
-serving/
-  capacity-plan.md
-  slos.yaml
-  load-test-plan.md
-cicd/
-  .github/workflows/deploy-model.yml
-monitoring/
-  alerts.yaml
-runbooks/
-  rollback.md
+    S3 -->|8. Train| Training[Model Training Pipeline]
+    Training -->|9. Register| Registry[Model Registry]
+    Registry -->|10. Deploy| CICD[GitHub Actions]
+    CICD -->|11. Mount Weights| RecService
 ```
 
-Yes, it's a lot. None of it is new — you've produced every piece this week. The assessment is whether you can put them together **coherently around one scenario** with consistent assumptions, consistent terminology, and no contradictions.
+---
 
-## What "coherent" means
+## 2. System Key Numbers
 
-This is the bar that separates an A from a B:
+The system configurations are sized to support the following business and performance objectives:
 
-- **The capacity plan assumes the same RPS and latency budget the SLO file declares.**
-- **The OpenAPI spec's `X-Model-Version` header appears in the monitoring alert that detects mismatches.**
-- **The rollback runbook's trigger thresholds match the alerts defined in `monitoring/alerts.yaml`.**
-- **The Dockerfile and the capacity plan agree on whether the model is baked in or mounted.**
-- **The CI/CD pipeline tags images with the same scheme the registry expects.**
+| Dimension | Specification | Source / Justification |
+| :--- | :--- | :--- |
+| **Peak Throughput** | 800 RPS | Business requirement |
+| **p95 Latency Budget** | 120 ms (End-to-End) | Business requirement (gateway to client) |
+| **Model Footprint** | ~120 MB | LightGBM serialized weights size |
+| **Target SLO** | 99.9% Availability, p95 Latency < 120ms | [serving/slos.yaml](file:///c:/Users/aysum/m7-07-assessment/serving/slos.yaml) |
+| **Hardware Choice** | AWS EKS: `c6i.2xlarge` nodes, 44 replicas | [serving/capacity-plan.md](file:///c:/Users/aysum/m7-07-assessment/serving/capacity-plan.md) |
+| **Monthly Cost Estimate** | ~$1,541 USD | EKS pods + Redis clusters |
 
-A bag of disconnected artifacts is a fail. A consistent system is a pass.
+---
 
-## Top-level README
+## 3. Directory Navigation
 
-Your repo's root `README.md` must include:
+Use the links below to navigate the core components of the system design dossier:
 
-1. **One-paragraph executive summary** — what the system does and which scenario it solves
-2. **Architecture diagram** — embedded or linked
-3. **Key numbers** — a small table: target RPS, p95 budget, SLO objectives, model size, hardware choice, monthly cost estimate
-4. **Navigation** — links to each sub-directory's primary artifact
-5. **Open questions** — 2–3 honest things you'd need to confirm with the team if you were building this Monday
+- **Architecture Choice & ADRs**:
+  - [JUSTIFICATION.md](file:///c:/Users/aysum/m7-07-assessment/architecture/JUSTIFICATION.md): Pattern selection rationale (online vs batch) and caching trade-offs.
+  - [architecture.md](file:///c:/Users/aysum/m7-07-assessment/architecture/architecture.md): Extended request path details.
+  - [ADR 0001: Model Loading Strategy](file:///c:/Users/aysum/m7-07-assessment/architecture/adr/0001-model-loading-strategy.md): Dynamic model mounting vs. image baking.
+  - [ADR 0002: Dynamic Traffic Routing](file:///c:/Users/aysum/m7-07-assessment/architecture/adr/0002-ab-testing-traffic-routing.md): API Gateway-level traffic splitting for A/B tests.
+- **Model Lifecycle**:
+  - [lifecycle.md](file:///c:/Users/aysum/m7-07-assessment/lifecycle/lifecycle.md): Visual state diagram of model stages from validation to rollback.
+  - [model-registry.yaml](file:///c:/Users/aysum/m7-07-assessment/lifecycle/model-registry.yaml): Declarative gates, sign-offs, and verification thresholds.
+- **Packaging & Serving Configuration**:
+  - [Dockerfile](file:///c:/Users/aysum/m7-07-assessment/container/Dockerfile): Secure, multi-stage runner image config.
+  - [container/README.md](file:///c:/Users/aysum/m7-07-assessment/container/README.md): Container strategies and size estimations.
+  - [capacity-plan.md](file:///c:/Users/aysum/m7-07-assessment/serving/capacity-plan.md): CPU core calculations and pod packing equations.
+  - [slos.yaml](file:///c:/Users/aysum/m7-07-assessment/serving/slos.yaml): Definition of availability and latency SLIs/SLOs.
+  - [load-test-plan.md](file:///c:/Users/aysum/m7-07-assessment/serving/load-test-plan.md): k6 stress profile testing scenarios.
+- **API Contract**:
+  - [openapi.yaml](file:///c:/Users/aysum/m7-07-assessment/api/openapi.yaml): Full OpenAPI 3.1.0 spec defining sync, batch, and async recommendation paths.
+  - [api/examples/](file:///c:/Users/aysum/m7-07-assessment/api/examples/): JSON request/response mock payloads.
+- **CI/CD, Monitoring & Runbooks**:
+  - [deploy-model.yml](file:///c:/Users/aysum/m7-07-assessment/cicd/.github/workflows/deploy-model.yml): GitHub Actions deployment pipeline (canary promotion and automated validation).
+  - [alerts.yaml](file:///c:/Users/aysum/m7-07-assessment/monitoring/alerts.yaml): Prometheus rules (burn rate alerts, feature drift, and version mismatch alerts).
+  - [rollback.md](file:///c:/Users/aysum/m7-07-assessment/runbooks/rollback.md): On-call rollback checklist.
 
-The README is what a reviewer reads first. Make it earn the rest.
+---
 
-## Submission
+## 4. Open Questions
 
-Open a Pull Request to the assessment repository with the full directory structure above. Paste the PR link as your deliverable.
+Before kickstarting build tasks on Monday morning, the following design parameters must be finalized with adjacent engineering teams:
 
-**Deadline:** Sunday 7 Jun 2026, 23:59 local time. Late submissions are scored at 70% maximum.
-
-## Grading Rubric
-
-| Area | Weight | What we look for |
-|---|---|---|
-| Architecture coherence | 20% | Diagram, justification, ADRs hang together and address the scenario |
-| Lifecycle & registry | 15% | Specific gates, named approvers, lineage fields, not generic |
-| Container plan | 10% | Multi-stage, bake-vs-mount justified, image size estimate sane |
-| API contract | 15% | OpenAPI lint-clean, sync+batch+async, structured errors, observability headers |
-| Capacity & SLOs | 15% | Latency budget balances, replica math defensible, SLOs measurable |
-| CI/CD pipeline | 10% | Multi-stage, dependency-chained, security scan, env-gated production |
-| Monitoring & alerts | 10% | Multi-window burn-rate, drift signal, model-version mismatch alert |
-| Rollback runbook | 5% | Checklist-format, measurable triggers, sub-page length |
-
-Coherence across these areas is judged in addition to each area individually — a fragmented submission can score well on each piece and still fail.
-
-## Tips
-
-- **Start with the executive summary.** If you can write one paragraph that fits the whole system, the pieces will line up. If you can't, the pieces aren't aligned yet.
-- **Reuse the artifacts** you produced this week as starting points — adapt them to the new scenario, don't rewrite from scratch.
-- **Pick the easy scenario for your context.** Scenario Z (medical imaging) is the hardest because of the regulatory dimension; Scenario X is the most familiar shape. Pick what you can execute well, not what sounds impressive.
-- **Cut, don't pad.** A tight 50-page repo beats a sprawling 150-page one. Be specific.
-
-Good luck.
+1. **Catalog API Constraints**: What is the SLA, error profile, and connection pool capability of the inventory catalog API used for checking item stock availability during post-processing? If this API cannot guarantee sub-10ms response times at 800 RPS, we must implement an in-memory Redis lookup cache for stock metadata.
+2. **A/B Test Routing Hashing**: How do we want to handle the user ID hashing salt for A/B testing splits to ensure that users do not experience correlation across different experimental slots (e.g. recommendation A/B test vs checkout layout A/B test)?
+3. **Data Residency & PII Policies**: Are there privacy or compliance rules (such as GDPR/CCPA) that restrict logging recommendation outputs containing raw product IDs linked directly to user session tokens? If so, we must encrypt logs or mask identifiers prior to event-stream dispatch.

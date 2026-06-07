@@ -1,0 +1,53 @@
+# Service Level Objectives (SLOs) Configuration
+
+service: "recommendation-inference-service"
+window_period: "30d"
+
+slis:
+  availability:
+    description: "Percentage of successful recommendation requests"
+    metric_source: "prometheus"
+    query: |
+      sum(rate(http_requests_total{job="recommendation-service", status!~"5.."}[5m]))
+      /
+      sum(rate(http_requests_total{job="recommendation-service"}[5m]))
+  
+  latency:
+    description: "Inference response latency measured at the API Gateway"
+    metric_source: "prometheus"
+    query: |
+      histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{job="recommendation-service"}[5m])) by (le))
+
+  model_version_consistency:
+    description: "Percentage of requests where serving model matches the gateway target routing version"
+    metric_source: "prometheus"
+    query: |
+      sum(rate(model_version_mismatches_total{job="recommendation-service"}[5m]))
+      /
+      sum(rate(http_requests_total{job="recommendation-service"}[5m]))
+
+slos:
+  - name: "API Availability"
+    target: 0.999 # 99.9% availability
+    error_budget: 0.001 # 0.1% allowed failure rate
+    burn_rate_thresholds:
+      critical_1h: 14.4 # Consumes 2% budget in 1 hour
+      warning_6h: 6.0   # Consumes 5% budget in 6 hours
+    remediation:
+      alert_channel: "#ops-ml-alerts"
+      page_oncall: true
+
+  - name: "p95 Latency"
+    target_ms: 120.0
+    percentile: 0.95
+    eval_window: "5m"
+    remediation:
+      alert_channel: "#ops-ml-alerts"
+      page_oncall: true
+
+  - name: "Model Version Mismatch"
+    target: 0.9999 # 99.99% match rate
+    error_budget: 0.0001 # 0.01% mismatch limit
+    remediation:
+      alert_channel: "#ops-ml-alerts"
+      page_oncall: false # Non-blocking oncall page, slack alert only

@@ -1,0 +1,95 @@
+# Model Registry Specification & Promotion Schema
+
+model_registry:
+  name: "retail-recommendation-ranker"
+  description: "LightGBM ranking model for B2C home-screen recommendations"
+  owner: "recommendation-ml-team"
+
+  metadata_schema:
+    required_fields:
+      - model_id
+      - version
+      - status
+      - git_commit_sha
+      - training_run_id
+      - dataset_uri
+      - artifact_path
+    data_types:
+      model_id: "string"
+      version: "semver"
+      status: "enum[Draft, Candidate, Staging, Production, Archived]"
+      git_commit_sha: "string"
+      training_run_id: "string"
+      dataset_uri: "string"
+      artifact_path: "string"
+
+  model_signature:
+    inputs:
+      - name: "user_id"
+        type: "string"
+        description: "Unique B2C retail user identifier"
+      - name: "user_browsing_history_30d"
+        type: "array[string]"
+        description: "List of product IDs viewed by the user in the last 30 days"
+      - name: "user_purchase_count_30d"
+        type: "integer"
+        description: "Count of items purchased by the user in the last 30 days"
+      - name: "candidate_item_ids"
+        type: "array[string]"
+        description: "List of product IDs to score and rank"
+    outputs:
+      - name: "recommended_item_ids"
+        type: "array[string]"
+        description: "Ranked list of top recommendations"
+      - name: "scores"
+        type: "array[float]"
+        description: "Prediction scores corresponding to candidate items"
+
+  evaluation_metrics:
+    required:
+      - offline_auc
+      - offline_f1
+      - load_test_p95_latency_ms
+    thresholds:
+      offline_auc:
+        min: 0.78
+        comparison: "greater_than_or_equal"
+      offline_f1:
+        min: 0.65
+        comparison: "greater_than_or_equal"
+      load_test_p95_latency_ms:
+        max: 40.0
+        comparison: "less_than_or_equal"
+
+  promotion_gates:
+    to_candidate:
+      requirements:
+        - "automated_unit_tests == PASS"
+        - "model_signature_validation == PASS"
+        - "security_vulnerability_scan == PASS (0 critical CVEs)"
+      approver: "CI/CD System"
+
+    to_staging:
+      requirements:
+        - "offline_auc >= 0.78"
+        - "offline_f1 >= 0.65"
+        - "load_test_p95_latency_ms <= 40.0"
+        - "compliance_data_residency_check == PASS"
+      approver: "MLOps Automated Pipeline"
+
+    to_production:
+      requirements:
+        - "shadow_traffic_soak_period_hours >= 4"
+        - "shadow_traffic_error_rate == 0.0"
+        - "manual_sign_off_lead_ml_engineer == APPROVED"
+        - "manual_sign_off_product_manager == APPROVED"
+      approver: "Lead ML Engineer & Product Manager"
+      deployment_strategy:
+        type: "canary"
+        steps:
+          - weight: 10
+            duration: "1h"
+          - weight: 50
+            duration: "2h"
+          - weight: 100
+            duration: "continuous"

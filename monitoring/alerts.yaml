@@ -1,0 +1,87 @@
+# Prometheus Alerting Rules for Recommendation Service
+
+groups:
+  - name: recommendation-service-alerts
+    rules:
+      
+      # 1. Critical SLO Burn Rate Alert (Page On-Call)
+      # Trigger: The 1-hour error budget burn rate exceeds 14.4 (consuming 2% of budget in 1 hour)
+      - alert: SLOBurnRateCritical
+        expr: |
+          (
+            sum(rate(http_requests_total{job="recommendation-service", status=~"5.."}[1h]))
+            /
+            sum(rate(http_requests_total{job="recommendation-service"}[1h]))
+          ) > 0.0144
+        for: 2m
+        labels:
+          severity: critical
+          tier: ml-platform
+        annotations:
+          summary: "Critical SLO burn rate detected on recommendation service"
+          description: "The 1-hour error rate is {{ $value | humanizePercentage }}, which consumes the 30-day availability error budget (target 99.9%) at a rate of 14.4x."
+          runbook_url: "file:///c:/Users/aysum/m7-07-assessment/runbooks/rollback.md"
+
+      # 1b. Warning SLO Burn Rate Alert (6-hour window)
+      # Trigger: The 6-hour error budget burn rate exceeds 6.0 (consuming 5% of budget in 6 hours)
+      - alert: SLOBurnRateWarning
+        expr: |
+          (
+            sum(rate(http_requests_total{job="recommendation-service", status=~"5.."}[6h]))
+            /
+            sum(rate(http_requests_total{job="recommendation-service"}[6h]))
+          ) > 0.006
+        for: 5m
+        labels:
+          severity: warning
+          tier: ml-platform
+        annotations:
+          summary: "Elevated SLO burn rate detected on recommendation service (6h window)"
+          description: "The 6-hour error rate is {{ $value | humanizePercentage }}, which consumes the 30-day availability error budget (target 99.9%) at a rate of 6.0x."
+          runbook_url: "file:///c:/Users/aysum/m7-07-assessment/runbooks/rollback.md"
+
+      # 2. Latency SLO Breach Alert (Page On-Call)
+      # Trigger: p95 response latency exceeds the 120ms threshold
+      - alert: LatencySLOBreach
+        expr: |
+          histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{job="recommendation-service"}[5m])) by (le)) > 0.120
+        for: 3m
+        labels:
+          severity: critical
+          tier: ml-platform
+        annotations:
+          summary: "p95 Latency SLO breached"
+          description: "The p95 service latency is currently {{ $value | humanizeDuration }} (threshold: 120ms budget)."
+          runbook_url: "file:///c:/Users/aysum/m7-07-assessment/runbooks/rollback.md"
+
+      # 3. Model Version Mismatch Alert (Warning)
+      # Trigger: The returned X-Model-Version does not match the target routing version requested by the Gateway
+      - alert: ModelVersionMismatch
+        expr: |
+          (
+            sum(rate(model_version_mismatches_total{job="recommendation-service"}[5m]))
+            /
+            sum(rate(http_requests_total{job="recommendation-service"}[5m]))
+          ) > 0.01
+        for: 2m
+        labels:
+          severity: warning
+          tier: ml-platform
+        annotations:
+          summary: "Model version serving mismatch detected"
+          description: "Over 1% of recommendations are served by a model version different from the target version requested by the ingress routing configuration. Check for registry sync lag."
+          runbook_url: "file:///c:/Users/aysum/m7-07-assessment/runbooks/rollback.md#identifying-the-issue"
+
+      # 4. Feature Drift Detection Alert (Warning)
+      # Trigger: Population Stability Index (PSI) of active features against training baseline exceeds 0.2 (significant drift)
+      - alert: FeatureDriftDetected
+        expr: |
+          feature_drift_psi_ratio{job="recommendation-service", feature_group="browsing_purchase_30d"} > 0.20
+        for: 6h
+        labels:
+          severity: warning
+          tier: ml-platform
+        annotations:
+          summary: "Significant feature data drift detected"
+          description: "The Population Stability Index (PSI) for browsing/purchase features has exceeded 0.20 (current: {{ $value | printf \"%.2f\" }}). Schedule model retraining or check feature store ingestion pipeline."
+          runbook_url: "file:///c:/Users/aysum/m7-07-assessment/runbooks/rollback.md#handling-drift"
