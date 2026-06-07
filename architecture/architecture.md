@@ -1,4 +1,4 @@
-```
+```mermaid
 flowchart TD
     MobileApp["Mobile App"]
     
