@@ -1,0 +1,45 @@
+{
+  "sensor_id": "SENSOR-A042",
+  "window_readings": [
+    {
+      "sensor_id": "SENSOR-A042",
+      "timestamp": "2026-06-07T14:27:00Z",
+      "vibration_rms": 1.92,
+      "temperature_celsius": 65.1
+    },
+    {
+      "sensor_id": "SENSOR-A042",
+      "timestamp": "2026-06-07T14:28:00Z",
+      "vibration_rms": 2.01,
+      "temperature_celsius": 65.8
+    },
+    {
+      "sensor_id": "SENSOR-A042",
+      "timestamp": "2026-06-07T14:29:00Z",
+      "vibration_rms": 2.14,
+      "temperature_celsius": 66.4
+    },
+    {
+      "sensor_id": "SENSOR-A042",
+      "timestamp": "2026-06-07T14:30:00Z",
+      "vibration_rms": 2.33,
+      "temperature_celsius": 67.0
+    },
+    {
+      "sensor_id": "SENSOR-A042",
+      "timestamp": "2026-06-07T14:31:00Z",
+      "vibration_rms": 2.55,
+      "temperature_celsius": 67.3
+    },
+    {
+      "sensor_id": "SENSOR-A042",
+      "timestamp": "2026-06-07T14:32:00Z",
+      "vibration_rms": 2.71,
+      "temperature_celsius": 68.1,
+      "metadata": {
+        "line_id": "LINE-7",
+        "factory_zone": "ZONE-B"
+      }
+    }
+  ]
+}

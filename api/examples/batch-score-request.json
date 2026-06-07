@@ -1,0 +1,7 @@
+{
+  "requested_by": "airflow-dag/batch_score_daily",
+  "date_range": {
+    "from": "2026-05-31",
+    "to": "2026-06-07"
+  }
+}

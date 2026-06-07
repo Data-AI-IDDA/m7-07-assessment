@@ -1,0 +1,580 @@
+openapi: "3.1.0"
+
+info:
+  title: SensorGuard Inference API
+  version: "1.0.0"
+  description: >
+    REST API for the SensorGuard predictive maintenance system (Scenario Y).
+    Exposes three endpoint families:
+
+    - **Sync** (`POST /v1/score`) — real-time anomaly score for a single critical sensor.
+    - **Batch trigger** (`POST /v1/batch/score`) — trigger a full-fleet batch scoring job.
+    - **Async status** (`GET /v1/batch/score/{job_id}`) — poll batch job status and retrieve results.
+
+    Every response carries `X-Model-Version` for observability and version-mismatch alerting.
+
+servers:
+  - url: https://api.sensorguard.internal/
+    description: Internal production endpoint (VPC-only)
+  - url: https://api-staging.sensorguard.internal/
+    description: Staging environment
+
+# ─────────────────────────────────────────────
+# Security
+# ─────────────────────────────────────────────
+security:
+  - BearerAuth: []
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >
+        JWT issued by the internal auth service. Include in every request:
+        `Authorization: Bearer <token>`
+
+  # ─────────────────────────────────────────────
+  # Reusable schemas
+  # ─────────────────────────────────────────────
+  schemas:
+
+    SensorReading:
+      type: object
+      required: [sensor_id, timestamp, vibration_rms, temperature_celsius]
+      properties:
+        sensor_id:
+          type: string
+          description: Unique sensor identifier
+          example: "SENSOR-A042"
+        timestamp:
+          type: string
+          format: date-time
+          description: ISO 8601 UTC timestamp of the reading
+          example: "2026-06-07T14:32:00Z"
+        vibration_rms:
+          type: number
+          format: float
+          description: Root-mean-square vibration amplitude (m/s²)
+          minimum: 0.0
+          example: 2.14
+        temperature_celsius:
+          type: number
+          format: float
+          description: Sensor surface temperature (°C)
+          example: 67.3
+        metadata:
+          type: object
+          description: Optional key-value pairs (e.g. line_id, factory_zone)
+          additionalProperties:
+            type: string
+          example:
+            line_id: "LINE-7"
+            factory_zone: "ZONE-B"
+
+    SyncScoreRequest:
+      type: object
+      required: [sensor_id, window_readings]
+      properties:
+        sensor_id:
+          type: string
+          example: "SENSOR-A042"
+        window_readings:
+          type: array
+          description: >
+            Rolling window of recent readings (up to last 10 minutes, max 60 entries).
+            Must contain at least 5 readings.
+          minItems: 5
+          maxItems: 60
+          items:
+            $ref: "#/components/schemas/SensorReading"
+
+    SyncScoreResponse:
+      type: object
+      required: [sensor_id, failure_probability, alert_fired, scored_at]
+      properties:
+        sensor_id:
+          type: string
+          example: "SENSOR-A042"
+        failure_probability:
+          type: number
+          format: float
+          minimum: 0.0
+          maximum: 1.0
+          description: Predicted probability of failure within 72 hours
+          example: 0.87
+        alert_fired:
+          type: boolean
+          description: true if score exceeded alert threshold (default 0.75)
+          example: true
+        alert_id:
+          type: string
+          description: SNS message ID if alert_fired is true; null otherwise
+          nullable: true
+          example: "sns-msg-abc123"
+        scored_at:
+          type: string
+          format: date-time
+          example: "2026-06-07T14:32:01Z"
+        top_features:
+          type: array
+          description: Top 5 SHAP feature contributions (for explainability)
+          items:
+            type: object
+            properties:
+              feature:
+                type: string
+                example: "vibration_rms_max_10m"
+              contribution:
+                type: number
+                format: float
+                example: 0.23
+
+    BatchScoreRequest:
+      type: object
+      required: [requested_by]
+      properties:
+        requested_by:
+          type: string
+          description: Identifier of the caller (user ID or service account)
+          example: "airflow-dag/batch_score_daily"
+        sensor_filter:
+          type: object
+          description: >
+            Optional filter. If omitted, all 50,000 sensors are scored.
+          properties:
+            sensor_ids:
+              type: array
+              items:
+                type: string
+              description: Score only these sensor IDs
+            factory_zones:
+              type: array
+              items:
+                type: string
+              description: Score sensors in these zones only
+        date_range:
+          type: object
+          description: >
+            Feature window for scoring. Defaults to last 7 days if omitted.
+          properties:
+            from:
+              type: string
+              format: date
+              example: "2026-05-31"
+            to:
+              type: string
+              format: date
+              example: "2026-06-07"
+
+    BatchScoreAccepted:
+      type: object
+      required: [job_id, status, submitted_at, estimated_completion]
+      properties:
+        job_id:
+          type: string
+          description: Unique identifier for the async batch job
+          example: "batch-2026-06-07-02-00-00"
+        status:
+          type: string
+          enum: [PENDING, RUNNING, COMPLETED, FAILED]
+          example: "PENDING"
+        submitted_at:
+          type: string
+          format: date-time
+          example: "2026-06-07T02:00:00Z"
+        estimated_completion:
+          type: string
+          format: date-time
+          example: "2026-06-07T04:00:00Z"
+        status_url:
+          type: string
+          format: uri
+          example: "https://api.sensorguard.internal/v1/batch/score/batch-2026-06-07-02-00-00"
+
+    BatchScoreStatus:
+      type: object
+      required: [job_id, status]
+      properties:
+        job_id:
+          type: string
+          example: "batch-2026-06-07-02-00-00"
+        status:
+          type: string
+          enum: [PENDING, RUNNING, COMPLETED, FAILED]
+          example: "COMPLETED"
+        submitted_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+        sensors_scored:
+          type: integer
+          nullable: true
+          example: 50000
+        high_risk_count:
+          type: integer
+          description: Sensors with failure_probability > 0.75
+          nullable: true
+          example: 312
+        results_url:
+          type: string
+          format: uri
+          description: S3 pre-signed URL for full results CSV (valid 24 hours)
+          nullable: true
+          example: "https://sensorguard-results.s3.amazonaws.com/batch-2026-06-07-02-00-00/results.csv?..."
+        error_message:
+          type: string
+          nullable: true
+          description: Present only when status is FAILED
+
+    ErrorResponse:
+      type: object
+      required: [error_code, message, request_id]
+      properties:
+        error_code:
+          type: string
+          example: "VALIDATION_ERROR"
+        message:
+          type: string
+          example: "window_readings must contain at least 5 entries"
+        request_id:
+          type: string
+          description: Matches X-Request-ID response header for log correlation
+          example: "req-7f3a9c21"
+        details:
+          type: object
+          description: Structured error detail (field-level validation errors, etc.)
+          additionalProperties: true
+
+  # ─────────────────────────────────────────────
+  # Reusable headers
+  # ─────────────────────────────────────────────
+  headers:
+    X-Model-Version:
+      description: >
+        MLflow model version serving this request.
+        Format: `<model_name>/<version_integer>` (e.g. `sensorguard-failure-predictor/42`).
+        Used by monitoring/alerts.yaml → ModelVersionMismatchAlert.
+      schema:
+        type: string
+        example: "sensorguard-failure-predictor/42"
+    X-Request-ID:
+      description: UUID assigned to this request. Correlates logs across services.
+      schema:
+        type: string
+        format: uuid
+    X-Inference-Latency-Ms:
+      description: Time spent in model inference only (excludes feature extraction), in milliseconds.
+      schema:
+        type: integer
+        example: 8
+
+# ─────────────────────────────────────────────
+# Paths
+# ─────────────────────────────────────────────
+paths:
+
+  # ── Health ─────────────────────────────────
+  /health:
+    get:
+      operationId: healthCheck
+      summary: Liveness and readiness probe
+      description: >
+        Returns 200 when the service is live and the model is loaded.
+        Returns 503 when the model has not finished loading (startup window).
+        No authentication required — used by EKS probes.
+      security: []
+      responses:
+        "200":
+          description: Service healthy, model loaded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "ok"
+                  model_version:
+                    type: string
+                    example: "sensorguard-failure-predictor/42"
+                  uptime_seconds:
+                    type: integer
+                    example: 3600
+        "503":
+          description: Model not yet loaded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Sync: real-time single-sensor score ────
+  /v1/score:
+    post:
+      operationId: scoreSensor
+      summary: Real-time anomaly score for a single critical sensor
+      description: >
+        Accepts a rolling window of recent sensor readings (last ≤10 minutes),
+        extracts features, runs LightGBM inference, and returns the 72-hour
+        failure probability. If the score exceeds the configured threshold (default 0.75),
+        an alert is fired via SNS and `alert_fired: true` is returned.
+
+        **SLO:** p95 end-to-end latency < 5 minutes from anomaly to alert.
+        This endpoint contributes the inference hop (~10 s budget).
+      tags: [Sync Inference]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SyncScoreRequest"
+            examples:
+              critical_sensor:
+                $ref: "#/components/examples/SyncScoreRequestExample"
+      responses:
+        "200":
+          description: Score computed successfully
+          headers:
+            X-Model-Version:
+              $ref: "#/components/headers/X-Model-Version"
+            X-Request-ID:
+              $ref: "#/components/headers/X-Request-ID"
+            X-Inference-Latency-Ms:
+              $ref: "#/components/headers/X-Inference-Latency-Ms"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncScoreResponse"
+              examples:
+                alert_fired:
+                  $ref: "#/components/examples/SyncScoreResponseAlertFired"
+        "400":
+          description: Invalid request (validation error)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Feature extraction failed (insufficient or malformed data)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Model not loaded / service temporarily unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Batch trigger ──────────────────────────
+  /v1/batch/score:
+    post:
+      operationId: triggerBatchScore
+      summary: Trigger a full-fleet batch scoring job
+      description: >
+        Submits an asynchronous batch scoring job. Typically called by the Airflow DAG
+        (`batch_score_daily`) at 02:00 UTC. Can also be triggered manually for ad-hoc
+        re-scoring. Returns immediately with a `job_id`; poll `/v1/batch/score/{job_id}`
+        for status.
+      tags: [Batch Inference]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchScoreRequest"
+            examples:
+              daily_job:
+                $ref: "#/components/examples/BatchScoreRequestExample"
+      responses:
+        "202":
+          description: Job accepted and queued
+          headers:
+            X-Model-Version:
+              $ref: "#/components/headers/X-Model-Version"
+            X-Request-ID:
+              $ref: "#/components/headers/X-Request-ID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchScoreAccepted"
+              examples:
+                accepted:
+                  $ref: "#/components/examples/BatchScoreAcceptedExample"
+        "409":
+          description: A batch job is already running
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Batch scheduler unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Async status ───────────────────────────
+  /v1/batch/score/{job_id}:
+    get:
+      operationId: getBatchScoreStatus
+      summary: Poll batch job status and retrieve results
+      description: >
+        Returns current status of a batch scoring job. When `status` is `COMPLETED`,
+        the response includes a pre-signed S3 URL (`results_url`) valid for 24 hours
+        from which the full ranked results CSV can be downloaded.
+      tags: [Batch Inference]
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+          example: "batch-2026-06-07-02-00-00"
+      responses:
+        "200":
+          description: Job status returned
+          headers:
+            X-Model-Version:
+              $ref: "#/components/headers/X-Model-Version"
+            X-Request-ID:
+              $ref: "#/components/headers/X-Request-ID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchScoreStatus"
+              examples:
+                completed:
+                  $ref: "#/components/examples/BatchScoreStatusCompletedExample"
+        "404":
+          description: Job ID not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  # ── Metrics (Prometheus scrape) ────────────
+  /metrics:
+    get:
+      operationId: prometheusMetrics
+      summary: Prometheus metrics scrape endpoint
+      description: >
+        Exposes Prometheus-format metrics for scraping by the cluster's Prometheus instance.
+        Includes: inference latency histograms, alert fire rate, request count by status,
+        model version label, Kafka consumer lag (if RT consumer), feature extraction errors.
+      security: []
+      tags: [Observability]
+      responses:
+        "200":
+          description: Prometheus text format metrics
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  # ─────────────────────────────────────────────
+  # Reusable examples
+  # ─────────────────────────────────────────────
+  x-examples: {}   # examples are referenced inline above
+
+components:
+  examples:
+    SyncScoreRequestExample:
+      summary: Single critical sensor — 6 recent readings
+      value:
+        sensor_id: "SENSOR-A042"
+        window_readings:
+          - sensor_id: "SENSOR-A042"
+            timestamp: "2026-06-07T14:27:00Z"
+            vibration_rms: 1.92
+            temperature_celsius: 65.1
+          - sensor_id: "SENSOR-A042"
+            timestamp: "2026-06-07T14:28:00Z"
+            vibration_rms: 2.01
+            temperature_celsius: 65.8
+          - sensor_id: "SENSOR-A042"
+            timestamp: "2026-06-07T14:29:00Z"
+            vibration_rms: 2.14
+            temperature_celsius: 66.4
+          - sensor_id: "SENSOR-A042"
+            timestamp: "2026-06-07T14:30:00Z"
+            vibration_rms: 2.33
+            temperature_celsius: 67.0
+          - sensor_id: "SENSOR-A042"
+            timestamp: "2026-06-07T14:31:00Z"
+            vibration_rms: 2.55
+            temperature_celsius: 67.3
+          - sensor_id: "SENSOR-A042"
+            timestamp: "2026-06-07T14:32:00Z"
+            vibration_rms: 2.71
+            temperature_celsius: 68.1
+            metadata:
+              line_id: "LINE-7"
+              factory_zone: "ZONE-B"
+
+    SyncScoreResponseAlertFired:
+      summary: High-probability score — alert fired
+      value:
+        sensor_id: "SENSOR-A042"
+        failure_probability: 0.87
+        alert_fired: true
+        alert_id: "sns-msg-abc123"
+        scored_at: "2026-06-07T14:32:01Z"
+        top_features:
+          - feature: "vibration_rms_max_10m"
+            contribution: 0.23
+          - feature: "vibration_rms_trend_10m"
+            contribution: 0.18
+          - feature: "temperature_delta_10m"
+            contribution: 0.14
+          - feature: "vibration_rms_mean_1h"
+            contribution: 0.09
+          - feature: "temp_vib_cross_corr"
+            contribution: 0.07
+
+    BatchScoreRequestExample:
+      summary: Daily full-fleet batch job from Airflow
+      value:
+        requested_by: "airflow-dag/batch_score_daily"
+        date_range:
+          from: "2026-05-31"
+          to: "2026-06-07"
+
+    BatchScoreAcceptedExample:
+      summary: Job accepted — returns job_id and status URL
+      value:
+        job_id: "batch-2026-06-07-02-00-00"
+        status: "PENDING"
+        submitted_at: "2026-06-07T02:00:00Z"
+        estimated_completion: "2026-06-07T04:00:00Z"
+        status_url: "https://api.sensorguard.internal/v1/batch/score/batch-2026-06-07-02-00-00"
+
+    BatchScoreStatusCompletedExample:
+      summary: Completed batch job with results URL
+      value:
+        job_id: "batch-2026-06-07-02-00-00"
+        status: "COMPLETED"
+        submitted_at: "2026-06-07T02:00:00Z"
+        started_at: "2026-06-07T02:00:45Z"
+        completed_at: "2026-06-07T03:48:12Z"
+        sensors_scored: 50000
+        high_risk_count: 312
+        results_url: "https://sensorguard-results.s3.amazonaws.com/batch-2026-06-07-02-00-00/results.csv?X-Amz-Expires=86400&..."
+        error_message: null
+
+tags:
+  - name: Sync Inference
+    description: Real-time single-sensor scoring (RT path)
+  - name: Batch Inference
+    description: Async full-fleet batch scoring (batch path)
+  - name: Observability
+    description: Health and metrics endpoints

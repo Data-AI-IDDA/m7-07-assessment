@@ -1,0 +1,124 @@
+# SensorGuard Model Registry Specification
+# Backend: MLflow (self-hosted on EKS, artifact store: S3)
+# Metadata DB: PostgreSQL RDS
+
+registry:
+  backend: mlflow
+  tracking_uri: "http://mlflow.sensorguard.internal:5000"
+  artifact_store: "s3://sensorguard-mlflow-artifacts"
+  metadata_db: "postgresql://mlflow:***@mlflow-rds.internal:5432/mlflow"
+
+model:
+  name: sensorguard-failure-predictor
+  description: >
+    LightGBM binary classifier predicting 72-hour sensor failure probability
+    from vibration and temperature time-series features. Dual-mode serving:
+    near-real-time (CriticalSensor Scorer) and nightly batch (Spark on EMR).
+
+  aliases:
+    staging:
+      description: Latest candidate — passed eval gate, under shadow validation
+      auto_promoted: true          # CI/CD promotes after eval gate passes
+      requires_human_approval: false
+    production:
+      description: Currently deployed model — serves RT scorer and batch job
+      auto_promoted: false
+      requires_human_approval: true
+      approvers:
+        - role: ml_lead
+          slack_handle: "@ml-lead"
+          required: true
+        - role: platform_sre
+          slack_handle: "@platform-oncall"
+          required: false          # consulted, not blocking
+    archived:
+      description: Superseded versions retained for audit and rollback
+      auto_promoted: true          # promoted from production on next promotion
+      retention_days: 90
+
+  stages:
+    - name: None
+      description: Freshly registered, not yet evaluated
+    - name: Staging
+      description: Passed automated eval gate; in shadow validation
+      entry_conditions:
+        - eval.auc_roc >= 0.82
+        - eval.precision_at_k >= 0.75
+        - eval.f1_holdout >= 0.78
+        - training_job_status == "COMPLETED"
+    - name: Production
+      description: Human-approved; deployed to RT scorer and batch job
+      entry_conditions:
+        - stage == "Staging"
+        - shadow_validation_hours >= 24
+        - shadow_psi_delta <= 0.05
+        - human_approval == true
+    - name: Archived
+      description: Superseded; retained for rollback
+      entry_conditions:
+        - a newer version has been promoted to Production
+
+required_tags:
+  # All registered versions MUST carry these tags
+  - key: git_sha
+    description: Git commit SHA of the training code
+    example: "a3f8c21d"
+  - key: image_tag
+    description: Docker image tag of the serving container used to validate
+    example: "sha-a3f8c21d-20260607"
+    pattern: "^sha-[a-f0-9]{8}-[0-9]{8}$"
+  - key: training_dataset_version
+    description: S3 path + date range of training data
+    example: "s3://sensorguard-data/features/2026-03-01_2026-06-01"
+  - key: model_framework
+    description: Framework and version
+    example: "lightgbm==4.3.0"
+  - key: feature_pipeline_version
+    description: Version of the feature engineering pipeline
+    example: "v2.3.1"
+  - key: trained_by
+    description: CI run ID or human identifier
+    example: "github-actions/run-12345"
+  - key: scenario
+    description: Business scenario this model addresses
+    example: "predictive-maintenance-scenario-y"
+
+logged_metrics:
+  # Metrics logged at registration time (from eval job)
+  - auc_roc
+  - precision_at_k          # k = 50 sensors (top of daily report)
+  - recall_at_k
+  - f1_holdout
+  - false_negative_rate     # missing a failure is costly; track explicitly
+  - training_duration_s
+  - feature_count
+
+logged_artifacts:
+  # Files stored in S3 alongside the model
+  - path: model/             # MLflow model directory (LightGBM + pyfunc wrapper)
+  - path: feature_pipeline/  # sklearn Pipeline pickle
+  - path: eval_report.json   # full evaluation metrics JSON
+  - path: confusion_matrix.png
+  - path: shap_summary.png   # top-20 feature importances
+
+lineage:
+  # Tracked automatically by the training pipeline
+  upstream_data:
+    - source: "s3://sensorguard-data/telemetry/"
+      format: parquet
+      date_range: recorded_per_version
+  downstream_consumers:
+    - name: CriticalSensor Scorer
+      type: rt_inference_service
+      deployment: eks/sensorguard/rt-scorer
+    - name: Batch Score Job
+      type: spark_batch_job
+      deployment: emr/sensorguard-batch
+
+rollback:
+  procedure: >
+    Re-alias 'production' to the previous version in MLflow Registry.
+    Restart RT scorer pods (EKS rolling restart picks up new alias).
+    Update Airflow Variable MODEL_URI to previous version URI.
+    Full procedure: runbooks/rollback.md
+  previous_version_retention: 3   # keep last 3 production versions aliasable

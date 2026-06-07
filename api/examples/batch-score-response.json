@@ -1,0 +1,11 @@
+{
+  "job_id": "batch-2026-06-07-02-00-00",
+  "status": "COMPLETED",
+  "submitted_at": "2026-06-07T02:00:00Z",
+  "started_at": "2026-06-07T02:00:45Z",
+  "completed_at": "2026-06-07T03:48:12Z",
+  "sensors_scored": 50000,
+  "high_risk_count": 312,
+  "results_url": "https://sensorguard-results.s3.amazonaws.com/batch-2026-06-07-02-00-00/results.csv?X-Amz-Expires=86400&X-Amz-Signature=abc123...",
+  "error_message": null
+}
