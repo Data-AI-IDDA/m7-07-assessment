@@ -1,0 +1,61 @@
+model_registry:
+  repository_name: "predictive_maintenance_sensor_model"
+  project_context: "Scenario-Y-Industrial-IoT-Factory-Automation"
+  governance:
+    enforced_compliance: ["HIPAA-Exempt", "GDPR-Data-Residency-Local"]
+    lineage_tracking: true
+
+  schema_specification:
+    version: "2.0"
+    inputs:
+      - name: "sensor_id"
+        type: "string"
+        description: "Unique industrial sensor identifier uuid"
+      - name: "vibration_hz"
+        type: "float"
+        description: "High-frequency vibration spectral analysis frequency peak"
+      - name: "vibration_amplitude"
+        type: "float"
+        description: "Vibration displacement wave amplitude value"
+      - name: "temperature_celsius"
+        type: "float"
+        description: "Core structural housing internal temperature"
+    outputs:
+      - name: "failure_probability"
+        type: "float"
+        description: "Probability of physical degradation or failure within 72 hours"
+      - name: "prediction_class"
+        type: "integer"
+        description: "0 for Nominal Operation, 1 for Critical Anomaly Detected"
+
+  lifecycle_stages:
+    Candidate:
+      description: "Model has passed automated training runs and basic technical evaluation checks"
+      automation_gate_criteria:
+        minimum_f1_score: 0.88
+        minimum_recall_score: 0.90
+        maximum_p95_latency_ms: 15
+      required_metadata_lineage:
+        - "git_commit_sha"
+        - "training_dataset_timestamp_range"
+        - "hyperparameter_configuration_json"
+
+    Staging_Shadow:
+      description: "Model is running in live production shadow mode processing real telemetry but suppressed alerts"
+      required_approver: "Lead Data Scientist"
+      validation_window_days: 7
+      performance_stability_gate:
+        max_allowed_error_variance_percent: 2.0
+
+    Production_Active:
+      description: "Active champion model routing predictive maintenance workflows to factory teams"
+      required_approver: "Head of Factory Operations"
+      rollout_strategy: "Canary"
+      fallback_version_tag: "previous_stable_champion"
+
+  tagging_convention:
+    format: "v-{major}.{minor}.{patch}-scenario-y"
+    required_tags:
+      - "model_type"
+      - "target_hardware_architecture"
+      - "data_schema_version"

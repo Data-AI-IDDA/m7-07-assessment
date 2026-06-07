@@ -1,0 +1,58 @@
+groups:
+  - name: predictive_maintenance_alerts
+    rules:
+      - alert: ModelInferenceLatencySpike
+        expr: histogram_quantile(0.95, sum(rate(prometheus_http_request_duration_seconds_bucket[5m])) by (le)) > 0.015
+        for: 2m
+        labels:
+          severity: critical
+          tier: serving
+        annotations:
+          summary: "Inference API p95 latency exceeds 15ms threshold"
+          description: "The serving layer is failing to compute sensor degradation states within the SLA boundary."
+
+      - alert: CriticalAlertDeliveryDelay
+        expr: celery_task_runtime_seconds{task="send_anomaly_alert"} > 300
+        for: 1m
+        labels:
+          severity: page
+          tier: queue
+        annotations:
+          summary: "Near-Real-Time notification queue delay breach"
+          description: "Alert dispatch engine is exceeding the 5-minute business requirement for critical factory assets."
+
+      - alert: HighAPIErrorRate
+        expr: sum(rate(prometheus_http_requests_total{status=~"5.."}[5m])) / sum(rate(prometheus_http_requests_total[5m])) * 100 > 0.01
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "HTTP 5xx error budget exhaustion detected"
+          description: "Inference endpoint error rates have scaled beyond the maximum allowed 0.01% baseline."
+
+      - alert: ErrorBudgetFastBurnRate
+        expr: (sum(rate(prometheus_http_requests_total{status=~"5.."}[1h])) / sum(rate(prometheus_http_requests_total[1h]))) > (14.4 * 0.0001)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High error budget consumption spike (1h burn rate)"
+          description: "The API error budget is burning 14.4x faster than normal, threatening monthly compliance targets."
+
+      - alert: InputDataDriftDetected
+        expr: data_drift_p_value_vibration_hz < 0.05 or data_drift_p_value_temperature < 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Statistical feature drift detected in sensor signals"
+          description: "Incoming live streaming data distributions have drifted from baseline model matrix schemas."
+
+      - alert: ModelVersionMismatch
+        expr: count(count_values("version", gateway_response_header_model_version) by (version)) > 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Active container version concurrency divergence"
+          description: "Multiple distinct model versions are concurrently routing predictions, generating divergent results."

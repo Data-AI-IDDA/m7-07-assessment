@@ -1,0 +1,29 @@
+service_level_objectives:
+  service_name: "predictive_maintenance_inference_api"
+  environment: "production"
+  compliance_window_days: 30
+
+  indicators:
+    availability:
+      metric_source: "prometheus_http_requests_total"
+      target_sli: "successful_requests_ratio"
+      objective_threshold: 99.99
+      description: "Ratio of 2xx and 202 HTTP status responses relative to total traffic volume."
+
+    latency_realtime:
+      metric_source: "prometheus_http_request_duration_seconds"
+      target_sli: "p95_latency_seconds"
+      objective_threshold: 0.015
+      description: "95% of real-time point prediction requests must resolve inside a 15ms calculation gate."
+
+    alert_delivery_time:
+      metric_source: "celery_task_runtime_seconds"
+      target_sli: "p99_queue_delivery_seconds"
+      objective_threshold: 300.0
+      description: "Maximum budget to ingest telemetry, run inference, detect anomaly, and trigger upstream alerts."
+
+  error_budget:
+    total_allowed_downtime_minutes_monthly: 4.32
+    alerting_policy:
+      trigger_threshold_percent: 80.0
+      notification_channel: "PagerDuty-Factory-Ops"
