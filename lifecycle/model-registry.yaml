@@ -1,0 +1,30 @@
+model_name: industrial-sensor-xgboost
+description: XGBoost time-series model predicting failure probability in the next 72 hours for industrial sensors.
+framework: xgboost
+task: binary-classification
+
+lineage:
+  training_data: s3://factory-auto-data/training/vibration_temp_2026_q1.parquet
+  code_version: git_commit_sha
+  hyperparameters:
+    max_depth: 6
+    learning_rate: 0.05
+    n_estimators: 200
+  evaluation_metrics:
+    roc_auc: 0.94
+    pr_auc: 0.88
+    false_positive_rate: 0.02
+
+stages:
+  Staging:
+    required_approvers:
+      - CI/CD Bot (Automated Tests Pass)
+    entry_criteria:
+      - pr_auc > 0.85
+      - latency_p95 < 200ms
+  Production:
+    required_approvers:
+      - @ml-lead (Manual Sign-off)
+    entry_criteria:
+      - staging_load_test_passed == true
+      - shadow_mode_drift < 0.05

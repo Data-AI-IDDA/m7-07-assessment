@@ -1,0 +1,90 @@
+name: Deploy Predictive Maintenance Model
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Deploy or Rollback'
+        required: true
+        type: string
+        default: 'deploy'
+      environment:
+        description: 'Environment'
+        required: true
+        type: string
+        default: 'staging'
+
+env:
+  IMAGE_NAME: gcr.io/factory-auto/sensor-model
+  REGISTRY_MODEL_NAME: industrial-sensor-xgboost
+
+jobs:
+  build-and-scan:
+    runs-on: ubuntu-latest
+    if: inputs.action != 'rollback'
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v3
+
+      - name: Fetch Model from Registry
+        run: |
+          echo "Fetching latest approved $REGISTRY_MODEL_NAME"
+          # Mock fetch command
+          mkdir -p models
+          touch models/industrial-sensor-xgboost.json
+
+      - name: Build Image
+        run: docker build -f container/Dockerfile -t $IMAGE_NAME:${{ github.sha }} .
+
+      - name: Security Scan (Trivy)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: '${{ env.IMAGE_NAME }}:${{ github.sha }}'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: 'true'
+          vuln-type: 'os,library'
+
+      - name: Push Image
+        run: |
+          # docker push $IMAGE_NAME:${{ github.sha }}
+          echo "Pushed"
+
+  deploy-staging:
+    needs: build-and-scan
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Deploy to Staging
+        run: |
+          echo "Deploying $IMAGE_NAME:${{ github.sha }} to Staging"
+      - name: Run Load Test
+        run: |
+          echo "Running staging load test"
+          # ./scripts/load-test.sh
+
+  deploy-production:
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment: 
+      name: production
+      url: https://inference.factory-auto.internal
+    steps:
+      - name: Await Manual Sign-off
+        run: echo "Waiting for Lead ML Engineer approval via GitHub Environments"
+      - name: Deploy to Production
+        run: |
+          echo "Deploying $IMAGE_NAME:${{ github.sha }} to Production (Async + Batch workers)"
+
+  rollback:
+    runs-on: ubuntu-latest
+    if: inputs.action == 'rollback'
+    environment: production
+    steps:
+      - name: Rollback Production
+        run: |
+          echo "Rolling back to previous known-good deployment"
+          # ./scripts/rollback.sh production

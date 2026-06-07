@@ -1,0 +1,27 @@
+slos:
+  - name: AsyncInferenceLatency
+    description: 95% of critical sensor MQTT messages must be processed within 5 minutes end-to-end.
+    indicator:
+      type: latency
+      metric: job_queue_processing_seconds
+    objective:
+      p95: 300s # 5 minutes
+    window: 1h
+
+  - name: AsyncInferenceAvailability
+    description: 99.9% of messages read from the queue must be successfully evaluated without a model exception.
+    indicator:
+      type: error_rate
+      metric: inference_error_rate_total
+    objective:
+      success_rate: 99.9%
+    window: 30d
+
+  - name: BatchCompletionSLA
+    description: The daily batch job must complete within 2 hours of its scheduled start time.
+    indicator:
+      type: execution_time
+      metric: batch_job_duration_seconds
+    objective:
+      max_duration: 7200s
+    window: 24h
