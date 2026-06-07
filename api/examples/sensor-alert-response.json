@@ -1,0 +1,14 @@
+{
+  "sensor_id": "SENSOR-A042",
+  "failure_probability": 0.87,
+  "alert_fired": true,
+  "alert_id": "sns-msg-abc123",
+  "scored_at": "2026-06-07T14:32:01Z",
+  "top_features": [
+    { "feature": "vibration_rms_max_10m",    "contribution": 0.23 },
+    { "feature": "vibration_rms_trend_10m",  "contribution": 0.18 },
+    { "feature": "temperature_delta_10m",    "contribution": 0.14 },
+    { "feature": "vibration_rms_mean_1h",    "contribution": 0.09 },
+    { "feature": "temp_vib_cross_corr",      "contribution": 0.07 }
+  ]
+}

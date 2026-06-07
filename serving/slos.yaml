@@ -1,0 +1,133 @@
+# SensorGuard SLO Definitions
+# Two tracks: RT (near-real-time alerting) and Batch (daily report freshness)
+# Review period: 30-day rolling window
+# Error budget consumed when SLO is missed.
+
+slos:
+
+  # ─────────────────────────────────────────
+  # Track 1: RT CriticalSensor Alert Latency
+  # ─────────────────────────────────────────
+
+  - name: RTAlertLatencyP95
+    description: >
+      95th-percentile end-to-end latency from anomaly occurrence (MQTT publish)
+      to alert delivery (PagerDuty/SNS acknowledgement) must be under 5 minutes.
+      Internal target is 4 minutes to retain headroom.
+    track: rt_scorer
+    service_level_indicator:
+      type: latency
+      metric: sensorguard_alert_e2e_latency_seconds
+      unit: seconds
+      source: Prometheus (scraped from rt-scorer /metrics)
+      measurement: >
+        Histogram percentile: histogram_quantile(0.95,
+          rate(sensorguard_alert_e2e_latency_seconds_bucket[5m]))
+    service_level_objective:
+      target_percentile: p95
+      threshold_seconds: 300       # 5 minutes — hard SLO
+      internal_target_seconds: 240 # 4 minutes — alerts fire at internal target breach
+      compliance_target: 99.5%     # over rolling 30-day window
+    error_budget:
+      monthly_minutes: 43200       # 30 days × 60 min × 24 hr
+      allowed_breach_minutes: 216  # 0.5% of 43,200
+      burn_rate_alert_windows:
+        - window: 1h
+          burn_rate: 14.4          # consuming 1-day budget in 1 hour
+          severity: critical
+          alert_name: RTAlertLatencyBudgetBurn1h
+        - window: 6h
+          burn_rate: 6.0
+          severity: warning
+          alert_name: RTAlertLatencyBudgetBurn6h
+    related_alerts:
+      - RTAlertLatencyBudgetBurn1h   # monitoring/alerts.yaml
+      - RTAlertLatencyBudgetBurn6h
+      - KafkaConsumerLagHigh
+
+  - name: RTScorerAvailability
+    description: >
+      The CriticalSensor Scorer must be available (returning 2xx or 4xx; not 5xx or timeout)
+      for at least 99.9% of requests over a rolling 30-day window.
+    track: rt_scorer
+    service_level_indicator:
+      type: availability
+      metric: sensorguard_http_requests_total
+      measurement: >
+        1 - (rate(sensorguard_http_requests_total{status=~"5.."}[5m])
+             / rate(sensorguard_http_requests_total[5m]))
+    service_level_objective:
+      compliance_target: 99.9%
+      window: 30d
+    error_budget:
+      allowed_downtime_minutes: 43.2  # 0.1% of 43,200 min
+      burn_rate_alert_windows:
+        - window: 1h
+          burn_rate: 14.4
+          severity: critical
+          alert_name: RTScorerAvailabilityBurn1h
+        - window: 6h
+          burn_rate: 6.0
+          severity: warning
+          alert_name: RTScorerAvailabilityBurn6h
+    related_alerts:
+      - RTScorerAvailabilityBurn1h
+      - RTScorerAvailabilityBurn6h
+
+  # ─────────────────────────────────────────
+  # Track 2: Batch Report Freshness
+  # ─────────────────────────────────────────
+
+  - name: BatchReportFreshness
+    description: >
+      The daily maintenance report (ranked sensor scores) must be written to
+      PostgreSQL sensor_scores table by 04:00 UTC each day.
+      Job starts at 02:00 UTC; 2-hour budget.
+    track: batch_job
+    service_level_indicator:
+      type: freshness
+      metric: sensorguard_batch_job_completion_timestamp
+      measurement: >
+        Gauge: sensorguard_batch_job_completion_timestamp (Unix epoch).
+        SLO is met when the gauge value for today's job is ≤ today's 04:00:00 UTC epoch.
+        Evaluated once per day after 04:00 UTC.
+      source: Prometheus (pushed by Airflow DAG on job completion)
+    service_level_objective:
+      compliance_target: 99.0%      # allows ~3 missed days per year
+      deadline_utc: "04:00"
+      window: 30d
+    error_budget:
+      allowed_misses_per_30d: 0.3   # effectively 0 full misses per month; partial tolerance
+      burn_rate_alert_windows:
+        - window: 1d
+          description: Job not completed by 03:30 UTC (30-min early warning)
+          severity: warning
+          alert_name: BatchReportLateWarning
+        - window: 1d
+          description: Job not completed by 04:00 UTC (SLO breach)
+          severity: critical
+          alert_name: BatchReportSLOBreach
+    related_alerts:
+      - BatchReportLateWarning
+      - BatchReportSLOBreach
+
+  - name: BatchScoringAccuracy
+    description: >
+      Model precision on the top-50 high-risk sensors in the daily report must
+      remain ≥ 0.75 (confirmed against actual failures with a 7-day lag).
+      A 7-day trailing precision drop below 0.65 triggers an automatic retrain.
+    track: batch_job
+    service_level_indicator:
+      type: quality
+      metric: sensorguard_batch_precision_at_50
+      measurement: >
+        Gauge: sensorguard_batch_precision_at_50 (7-day trailing).
+        Compared against confirmed failure labels from CMMS (7-day lag).
+    service_level_objective:
+      threshold: 0.75
+      warning_threshold: 0.70
+      retrain_trigger_threshold: 0.65
+      window: 7d_trailing
+    related_alerts:
+      - ModelAccuracyDegradation
+      - DriftAlertPSIHigh

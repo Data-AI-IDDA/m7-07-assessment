@@ -1,0 +1,361 @@
+##############################################################
+# SensorGuard — Model Deploy Pipeline
+# Triggered on push to main OR manual dispatch (model promotion)
+#
+# Jobs (in dependency order):
+#   lint-and-test
+#     └── build-and-scan
+#           └── register-model          (staging registration)
+#                 └── shadow-validation
+#                       └── deploy-staging
+#                             └── deploy-production  (env gate: requires approval)
+##############################################################
+
+name: Deploy Model
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "config/**"
+      - "requirements.txt"
+      - "container/Dockerfile"
+      - ".github/workflows/deploy-model.yml"
+  workflow_dispatch:
+    inputs:
+      model_version:
+        description: "MLflow model version to promote (leave blank to use latest staging)"
+        required: false
+        default: ""
+      environment:
+        description: "Target environment"
+        required: true
+        default: "staging"
+        type: choice
+        options: [staging, production]
+
+env:
+  ECR_REGISTRY: 123456789.dkr.ecr.us-east-1.amazonaws.com
+  ECR_REPOSITORY: sensorguard-rt-scorer
+  MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+  AWS_REGION: us-east-1
+
+##############################################################
+# Job 1: Lint, unit tests, API spec validation
+##############################################################
+jobs:
+  lint-and-test:
+    name: Lint & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Lint (ruff)
+        run: ruff check src/
+
+      - name: Type check (mypy)
+        run: mypy src/
+
+      - name: Unit tests
+        run: pytest tests/unit/ -v --tb=short --cov=src --cov-report=xml
+
+      - name: OpenAPI lint (spectral)
+        run: |
+          npm install -g @stoplight/spectral-cli
+          spectral lint api/openapi.yaml --ruleset .spectral.yaml
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@v4
+        with:
+          files: coverage.xml
+
+##############################################################
+# Job 2: Build Docker image, scan, push to ECR
+##############################################################
+  build-and-scan:
+    name: Build & Scan Image
+    needs: lint-and-test
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+      image_digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Derive image tag
+        id: meta
+        run: |
+          GIT_SHA=$(git rev-parse --short=8 HEAD)
+          DATE=$(date -u +%Y%m%d)
+          IMAGE_TAG="sha-${GIT_SHA}-${DATE}"
+          echo "image_tag=${IMAGE_TAG}" >> $GITHUB_OUTPUT
+          echo "Image tag: ${IMAGE_TAG}"
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::123456789:role/github-actions-sensorguard
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image (do not push yet)
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: container/Dockerfile
+          push: false
+          load: true
+          tags: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ steps.meta.outputs.image_tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan image with Trivy (CRITICAL/HIGH only)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ steps.meta.outputs.image_tag }}
+          format: table
+          exit-code: "1"          # FAIL the job if CRITICAL/HIGH CVEs found
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+      - name: Push image to ECR
+        id: push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: container/Dockerfile
+          push: true
+          tags: |
+            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ steps.meta.outputs.image_tag }}
+            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:latest
+          cache-from: type=gha
+
+##############################################################
+# Job 3: Register model version in MLflow (staging alias)
+##############################################################
+  register-model:
+    name: Register Model (Staging)
+    needs: build-and-scan
+    runs-on: ubuntu-latest
+    outputs:
+      model_version: ${{ steps.register.outputs.model_version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install MLflow client
+        run: pip install mlflow==2.14.0
+
+      - name: Register model version in MLflow
+        id: register
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+          MLFLOW_TRACKING_TOKEN: ${{ secrets.MLFLOW_TRACKING_TOKEN }}
+        run: |
+          python scripts/register_model.py \
+            --model-name sensorguard-failure-predictor \
+            --run-id ${{ github.sha }} \
+            --alias staging \
+            --tags \
+              git_sha=${{ github.sha }} \
+              image_tag=${{ needs.build-and-scan.outputs.image_tag }} \
+              trained_by=github-actions/run-${{ github.run_id }} \
+              scenario=predictive-maintenance-scenario-y \
+              model_framework=lightgbm==4.3.0 \
+            --output-version-file /tmp/model_version.txt
+          MODEL_VERSION=$(cat /tmp/model_version.txt)
+          echo "model_version=${MODEL_VERSION}" >> $GITHUB_OUTPUT
+          echo "Registered model version: ${MODEL_VERSION}"
+
+##############################################################
+# Job 4: Shadow validation (24-hour window check)
+##############################################################
+  shadow-validation:
+    name: Shadow Validation Check
+    needs: register-model
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check shadow validation results
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+          MLFLOW_TRACKING_TOKEN: ${{ secrets.MLFLOW_TRACKING_TOKEN }}
+          MODEL_VERSION: ${{ needs.register-model.outputs.model_version }}
+        run: |
+          python scripts/check_shadow_validation.py \
+            --model-name sensorguard-failure-predictor \
+            --model-version $MODEL_VERSION \
+            --min-shadow-hours 24 \
+            --max-psi-delta 0.05
+          # Script exits non-zero if shadow run < 24h or PSI delta > 0.05
+
+      - name: Post shadow validation summary to PR
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: '✅ Shadow validation passed for model version ${{ needs.register-model.outputs.model_version }}.'
+            })
+
+##############################################################
+# Job 5: Deploy to Staging (EKS + Airflow variable update)
+##############################################################
+  deploy-staging:
+    name: Deploy to Staging
+    needs: shadow-validation
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::123456789:role/github-actions-sensorguard
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: Update kubeconfig
+        run: aws eks update-kubeconfig --name sensorguard-staging --region ${{ env.AWS_REGION }}
+
+      - name: Update RT scorer image (rolling restart)
+        run: |
+          kubectl set image deployment/rt-scorer \
+            rt-scorer=${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ needs.build-and-scan.outputs.image_tag }} \
+            -n sensorguard-staging
+          kubectl rollout status deployment/rt-scorer -n sensorguard-staging --timeout=120s
+
+      - name: Update Airflow MODEL_URI variable (staging)
+        env:
+          AIRFLOW_API_URL: ${{ secrets.AIRFLOW_STAGING_API_URL }}
+          AIRFLOW_API_TOKEN: ${{ secrets.AIRFLOW_STAGING_API_TOKEN }}
+          MODEL_VERSION: ${{ needs.register-model.outputs.model_version }}
+        run: |
+          curl -X PATCH "${AIRFLOW_API_URL}/api/v1/variables/MODEL_URI" \
+            -H "Authorization: Bearer ${AIRFLOW_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "{\"key\": \"MODEL_URI\", \"value\": \"models:/sensorguard-failure-predictor/${MODEL_VERSION}\"}"
+
+      - name: Run post-deploy smoke tests
+        run: |
+          sleep 30  # wait for rolling restart to complete
+          python scripts/smoke_test.py \
+            --base-url ${{ secrets.STAGING_API_URL }} \
+            --jwt ${{ secrets.STAGING_TEST_JWT }}
+
+      - name: 15-minute canary validation
+        run: |
+          sleep 900  # 15 minutes
+          python scripts/canary_check.py \
+            --prometheus-url ${{ secrets.STAGING_PROMETHEUS_URL }} \
+            --max-alert-rate-delta 0.10 \
+            --max-error-rate 0.001
+
+##############################################################
+# Job 6: Deploy to Production (requires manual approval)
+##############################################################
+  deploy-production:
+    name: Deploy to Production
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment: production    # GitHub environment with required reviewers
+    # Required reviewer: ML Lead (GitHub handle: @ml-lead)
+    # Configured in: Settings → Environments → production → Required reviewers
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::123456789:role/github-actions-sensorguard
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: Update kubeconfig (production)
+        run: aws eks update-kubeconfig --name sensorguard-prod --region ${{ env.AWS_REGION }}
+
+      - name: Promote model alias to production in MLflow
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+          MLFLOW_TRACKING_TOKEN: ${{ secrets.MLFLOW_TRACKING_TOKEN }}
+          MODEL_VERSION: ${{ needs.register-model.outputs.model_version }}
+        run: |
+          python scripts/promote_model.py \
+            --model-name sensorguard-failure-predictor \
+            --model-version $MODEL_VERSION \
+            --alias production
+
+      - name: Update RT scorer image (rolling restart — production)
+        run: |
+          kubectl set image deployment/rt-scorer \
+            rt-scorer=${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ needs.build-and-scan.outputs.image_tag }} \
+            -n sensorguard-prod
+          kubectl rollout status deployment/rt-scorer -n sensorguard-prod --timeout=180s
+
+      - name: Update Airflow MODEL_URI variable (production)
+        env:
+          AIRFLOW_API_URL: ${{ secrets.AIRFLOW_PROD_API_URL }}
+          AIRFLOW_API_TOKEN: ${{ secrets.AIRFLOW_PROD_API_TOKEN }}
+          MODEL_VERSION: ${{ needs.register-model.outputs.model_version }}
+        run: |
+          curl -X PATCH "${AIRFLOW_API_URL}/api/v1/variables/MODEL_URI" \
+            -H "Authorization: Bearer ${AIRFLOW_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "{\"key\": \"MODEL_URI\", \"value\": \"models:/sensorguard-failure-predictor/${MODEL_VERSION}\"}"
+
+      - name: 15-minute canary validation (production)
+        run: |
+          sleep 900
+          python scripts/canary_check.py \
+            --prometheus-url ${{ secrets.PROD_PROMETHEUS_URL }} \
+            --max-alert-rate-delta 0.10 \
+            --max-error-rate 0.001
+
+      - name: Notify Slack on successful production deploy
+        if: success()
+        uses: slackapi/slack-github-action@v1
+        with:
+          payload: |
+            {
+              "text": "✅ SensorGuard model v${{ needs.register-model.outputs.model_version }} deployed to production. Image: ${{ needs.build-and-scan.outputs.image_tag }}"
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+      - name: Auto-rollback on canary failure
+        if: failure()
+        run: |
+          echo "Canary failed — initiating automatic rollback"
+          kubectl rollout undo deployment/rt-scorer -n sensorguard-prod
+          kubectl rollout status deployment/rt-scorer -n sensorguard-prod --timeout=120s
+          echo "Rollback complete. See runbooks/rollback.md for full procedure."

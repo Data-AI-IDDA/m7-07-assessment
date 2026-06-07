@@ -1,0 +1,306 @@
+# SensorGuard — Alertmanager / Prometheus Alert Rules
+# Format: Prometheus Alerting Rules (PrometheusRule CRD for kube-prometheus-stack)
+# All alert names referenced in runbooks/rollback.md must appear here exactly.
+# X-Model-Version header tracking ties back to api/openapi.yaml.
+
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: sensorguard-alerts
+  namespace: monitoring
+  labels:
+    app: sensorguard
+    release: kube-prometheus-stack
+
+spec:
+  groups:
+
+    # ─────────────────────────────────────────────────────────
+    # Group 1: RT Alert Latency SLO — multi-window burn-rate
+    # SLO: p95 end-to-end latency < 300 s (5 min), 99.5% compliance
+    # Source SLO: serving/slos.yaml → RTAlertLatencyP95
+    # ─────────────────────────────────────────────────────────
+    - name: sensorguard.rt_latency_slo
+      rules:
+
+        - alert: RTAlertLatencyBudgetBurn1h
+          expr: |
+            (
+              sum(rate(sensorguard_alert_e2e_latency_seconds_bucket{le="300"}[1h]))
+              /
+              sum(rate(sensorguard_alert_e2e_latency_seconds_count[1h]))
+            ) < 0.995
+            and
+            (
+              sum(rate(sensorguard_alert_e2e_latency_seconds_bucket{le="300"}[5m]))
+              /
+              sum(rate(sensorguard_alert_e2e_latency_seconds_count[5m]))
+            ) < 0.995
+          for: 2m
+          labels:
+            severity: critical
+            team: ml-platform
+            slo: RTAlertLatencyP95
+          annotations:
+            summary: "CRITICAL: RT alert latency SLO burning fast (1h window)"
+            description: >
+              The fraction of RT alert cycles completing within 5 minutes has dropped below
+              99.5% in both the 1h and 5m windows. Error budget burning at >14× normal rate.
+              Current p95 latency: {{ $value | humanizeDuration }}.
+              Runbook: runbooks/rollback.md#rt-latency-degradation
+            runbook_url: "https://wiki.internal/sensorguard/rollback#rt-latency-degradation"
+
+        - alert: RTAlertLatencyBudgetBurn6h
+          expr: |
+            (
+              sum(rate(sensorguard_alert_e2e_latency_seconds_bucket{le="300"}[6h]))
+              /
+              sum(rate(sensorguard_alert_e2e_latency_seconds_count[6h]))
+            ) < 0.995
+          for: 15m
+          labels:
+            severity: warning
+            team: ml-platform
+            slo: RTAlertLatencyP95
+          annotations:
+            summary: "WARNING: RT alert latency SLO burning (6h window)"
+            description: >
+              Latency SLO compliance below 99.5% over the last 6 hours.
+              Investigate Kafka consumer lag or feature extraction bottleneck.
+
+    # ─────────────────────────────────────────────────────────
+    # Group 2: RT Scorer Availability SLO — burn-rate
+    # SLO: 99.9% availability, serving/slos.yaml → RTScorerAvailability
+    # ─────────────────────────────────────────────────────────
+    - name: sensorguard.rt_availability_slo
+      rules:
+
+        - alert: RTScorerAvailabilityBurn1h
+          expr: |
+            (
+              sum(rate(sensorguard_http_requests_total{status=~"5.."}[1h]))
+              /
+              sum(rate(sensorguard_http_requests_total[1h]))
+            ) > 0.001
+            and
+            (
+              sum(rate(sensorguard_http_requests_total{status=~"5.."}[5m]))
+              /
+              sum(rate(sensorguard_http_requests_total[5m]))
+            ) > 0.001
+          for: 2m
+          labels:
+            severity: critical
+            team: ml-platform
+            slo: RTScorerAvailability
+          annotations:
+            summary: "CRITICAL: RT scorer availability SLO burning fast"
+            description: >
+              5xx error rate exceeds 0.1% in both 1h and 5m windows.
+              Runbook: runbooks/rollback.md#rt-scorer-errors
+
+        - alert: RTScorerAvailabilityBurn6h
+          expr: |
+            (
+              sum(rate(sensorguard_http_requests_total{status=~"5.."}[6h]))
+              /
+              sum(rate(sensorguard_http_requests_total[6h]))
+            ) > 0.001
+          for: 15m
+          labels:
+            severity: warning
+            team: ml-platform
+            slo: RTScorerAvailability
+          annotations:
+            summary: "WARNING: RT scorer availability degrading (6h window)"
+            description: "5xx error rate above 0.1% sustained over 6 hours."
+
+    # ─────────────────────────────────────────────────────────
+    # Group 3: Batch Report SLO
+    # SLO: report in DB by 04:00 UTC, serving/slos.yaml → BatchReportFreshness
+    # ─────────────────────────────────────────────────────────
+    - name: sensorguard.batch_slo
+      rules:
+
+        - alert: BatchReportLateWarning
+          expr: |
+            (
+              time() > (floor(time() / 86400) * 86400 + 12600)
+            )
+            and
+            (
+              sensorguard_batch_job_completion_timestamp
+              < (floor(time() / 86400) * 86400)
+            )
+          for: 5m
+          labels:
+            severity: warning
+            team: ml-platform
+            slo: BatchReportFreshness
+          annotations:
+            summary: "WARNING: Batch score job not completed by 03:30 UTC"
+            description: >
+              The daily batch scoring job has not completed by 03:30 UTC (early warning).
+              Job is at risk of missing the 04:00 UTC SLO.
+              Check Airflow DAG: batch_score_daily. Runbook: runbooks/rollback.md#batch-late
+
+        - alert: BatchReportSLOBreach
+          expr: |
+            (
+              time() > (floor(time() / 86400) * 86400 + 14400)
+            )
+            and
+            (
+              sensorguard_batch_job_completion_timestamp
+              < (floor(time() / 86400) * 86400)
+            )
+          for: 5m
+          labels:
+            severity: critical
+            team: ml-platform
+            slo: BatchReportFreshness
+          annotations:
+            summary: "CRITICAL: Batch score job missed 04:00 UTC SLO"
+            description: >
+              The daily batch scoring job has not completed by 04:00 UTC. SLO breached.
+              Maintenance schedulers will not have today's failure report.
+              Runbook: runbooks/rollback.md#batch-slo-breach
+
+    # ─────────────────────────────────────────────────────────
+    # Group 4: Kafka Consumer Lag
+    # Tracks both consumer groups: rt-scorer and batch-trigger
+    # ─────────────────────────────────────────────────────────
+    - name: sensorguard.kafka_health
+      rules:
+
+        - alert: KafkaConsumerLagHigh
+          expr: |
+            kafka_consumer_group_lag{
+              group=~"rt-scorer|batch-trigger",
+              topic="sensor-telemetry"
+            } > 60
+          for: 3m
+          labels:
+            severity: warning
+            team: ml-platform
+          annotations:
+            summary: "WARNING: Kafka consumer lag high — group {{ $labels.group }}"
+            description: >
+              Consumer group {{ $labels.group }} has a lag of {{ $value }} messages
+              on topic sensor-telemetry. For rt-scorer, lag > 60 threatens the 5-minute
+              alert SLO. Investigate RT scorer CPU or Kafka partition assignment.
+              Runbook: runbooks/rollback.md#kafka-lag
+
+        - alert: KafkaConsumerLagCritical
+          expr: |
+            kafka_consumer_group_lag{
+              group="rt-scorer",
+              topic="sensor-telemetry"
+            } > 300
+          for: 2m
+          labels:
+            severity: critical
+            team: ml-platform
+          annotations:
+            summary: "CRITICAL: RT scorer Kafka lag exceeding 5-minute SLO threshold"
+            description: >
+              RT scorer consumer lag is {{ $value }} messages. At current ingestion rate,
+              alerts will be delayed beyond the 5-minute SLO. Immediate action required.
+              Runbook: runbooks/rollback.md#kafka-lag-critical
+
+    # ─────────────────────────────────────────────────────────
+    # Group 5: Model Version Mismatch
+    # Detects when pods serve different model versions simultaneously.
+    # X-Model-Version header defined in api/openapi.yaml.
+    # ─────────────────────────────────────────────────────────
+    - name: sensorguard.model_version
+      rules:
+
+        - alert: ModelVersionMismatchAlert
+          expr: |
+            count(
+              count by (model_version) (
+                sensorguard_model_version_info{job="rt-scorer"}
+              )
+            ) > 1
+          for: 5m
+          labels:
+            severity: warning
+            team: ml-platform
+          annotations:
+            summary: "WARNING: Multiple model versions serving simultaneously"
+            description: >
+              More than one model version is being served across RT scorer pods.
+              This occurs transiently during rolling restarts (expected, < 2 min).
+              If persisting > 5 minutes, a pod failed to pull the correct model version.
+              Check: kubectl describe pod -n sensorguard-prod -l app=rt-scorer
+              X-Model-Version header (from api/openapi.yaml) is the source label.
+              Runbook: runbooks/rollback.md#model-version-mismatch
+
+        - alert: ModelVersionStaleCritical
+          expr: |
+            (
+              time() - sensorguard_model_loaded_timestamp{job="rt-scorer"}
+            ) > 604800
+          for: 30m
+          labels:
+            severity: warning
+            team: ml-platform
+          annotations:
+            summary: "WARNING: RT scorer model not updated in 7+ days"
+            description: >
+              The loaded model has not changed in over 7 days. This may indicate the
+              weekly retrain pipeline has failed silently.
+              Check MLflow Registry and Airflow retrain DAG.
+
+    # ─────────────────────────────────────────────────────────
+    # Group 6: Feature Drift
+    # PSI-based drift on key input features.
+    # Retrain trigger threshold: PSI > 0.2 (lifecycle/lifecycle.md)
+    # ─────────────────────────────────────────────────────────
+    - name: sensorguard.drift
+      rules:
+
+        - alert: DriftAlertPSIHigh
+          expr: |
+            sensorguard_feature_psi{feature=~"vibration_rms_mean.*|temperature_celsius_mean.*"} > 0.1
+          for: 30m
+          labels:
+            severity: warning
+            team: ml-data
+          annotations:
+            summary: "WARNING: Feature drift detected — PSI > 0.1 on {{ $labels.feature }}"
+            description: >
+              Feature {{ $labels.feature }} has a Population Stability Index of {{ $value }}.
+              Warning threshold is 0.1; retrain is triggered automatically at PSI > 0.2.
+              If PSI continues rising, model accuracy may degrade.
+
+        - alert: DriftAlertPSICritical
+          expr: |
+            sensorguard_feature_psi{feature=~"vibration_rms_mean.*|temperature_celsius_mean.*"} > 0.2
+          for: 15m
+          labels:
+            severity: critical
+            team: ml-data
+          annotations:
+            summary: "CRITICAL: Feature drift PSI > 0.2 — retrain triggered"
+            description: >
+              Feature {{ $labels.feature }} PSI is {{ $value }}, exceeding the retrain
+              threshold of 0.2 (serving/slos.yaml → BatchScoringAccuracy).
+              Automatic retrain pipeline will be triggered.
+              Runbook: runbooks/rollback.md#drift-retrain
+
+        - alert: ModelAccuracyDegradation
+          expr: |
+            sensorguard_batch_precision_at_50 < 0.70
+          for: 1d
+          labels:
+            severity: warning
+            team: ml-data
+          annotations:
+            summary: "WARNING: Batch model precision below 0.70 (7-day trailing)"
+            description: >
+              7-day trailing precision@50 is {{ $value }}, below warning threshold 0.70.
+              SLO target is 0.75 (serving/slos.yaml → BatchScoringAccuracy).
+              Investigate feature quality and consider emergency retrain.
+              Runbook: runbooks/rollback.md#accuracy-degradation
