@@ -1,0 +1,30 @@
+slos:
+
+  - name: recommendation-api-latency
+    description: "p95 latency for recommendation endpoint"
+    target: 0.99
+    indicator:
+      metric: http_request_duration_seconds
+      quantile: 0.95
+      threshold: 0.12  # 120ms
+
+  - name: recommendation-api-availability
+    description: "Availability of recommendation API"
+    target: 0.999
+    indicator:
+      metric: http_requests_total
+      success_ratio: true
+
+  - name: model-inference-error-rate
+    description: "Model inference failure rate"
+    target: 0.995
+    indicator:
+      metric: model_inference_errors_total
+      threshold: 0.005
+
+  - name: batch-job-success-rate
+    description: "Success rate for async recommendation jobs"
+    target: 0.98
+    indicator:
+      metric: batch_jobs_success_total
+      threshold: 0.02

@@ -1,3 +1,53 @@
+## Executive Summary
+
+This project designs an end-to-end MLOps platform for serving personalized product recommendations in a retail mobile application. The system delivers real-time recommendations based on users' browsing and purchase history while supporting cold-start users through fallback recommendation strategies. 
+
+The recommendation service is exposed through a **FastAPI**-based inference API and deployed on **Kubernetes** using **Docker** containers. Model lifecycle management is handled through **MLflow Registry**, while observability is provided by **Prometheus** and **Grafana**. 
+
+The platform is designed to support:
+* **Peak Traffic:** 800 requests per second (RPS)
+* **Latency:** p95 below 120 ms
+* **Availability:** 99.9% target
+
+The architecture also supports continuous model experimentation and A/B testing to enable data-driven improvements in recommendation quality.
+
+# Scenario Overview
+
+This project designs and deploys a machine learning–powered recommendation service for a retail mobile application. The service generates personalized product recommendations for users based on their browsing behavior, purchase history, and interaction patterns.
+
+## What does the system do?
+
+The system serves real-time product recommendations through a REST API. When a user opens the mobile application or views a product page, the recommendation service processes relevant user and product data and returns a ranked list of recommended products. The objective is to improve user engagement, increase conversion rates, and enhance the overall shopping experience.
+
+## Who uses the system?
+
+The primary users of the system are:
+* **Retail customers** using the mobile application who receive personalized product recommendations.
+* **Business stakeholders** (e.g., product managers and marketing teams) who monitor recommendation performance and business impact.
+* **ML Engineers and DevOps Engineers** who manage model deployment, monitoring, and operational maintenance.
+
+## Technology Stack
+
+| Component | Technology | Rationale |
+| :--- | :--- | :--- |
+| **API Service** | FastAPI | High-performance Python API framework suitable for low-latency inference workloads |
+| **Containerization** | Docker | Standardized packaging and deployment across environments |
+| **Orchestration** | Kubernetes | Provides auto-scaling, self-healing, rolling deployments, and load balancing |
+| **Model Registry** | MLflow | Tracks model versions, metadata, approval status, and deployment stages |
+| **Monitoring** | Prometheus + Grafana | Industry-standard observability stack for metrics collection, alerting, and visualization |
+| **CI/CD** | GitHub Actions | Automated testing, image building, security scanning, and deployment workflows |
+| **Cloud Platform** | AWS | Mature cloud ecosystem with managed Kubernetes and scalable infrastructure |
+
+## Service Objectives
+
+* **Peak Traffic:** 800 Requests Per Second (RPS)
+* **Latency Objective:** p95 < 120 ms
+* **Availability Objective:** 99.9%
+* **Deployment Strategy:** Rolling Deployment on Kubernetes
+* **Model Versioning:** Managed through MLflow Registry
+
+
+
 ![logo_ironhack_blue 7](https://user-images.githubusercontent.com/23629340/40541063-a07a0a8a-601a-11e8-91b5-2f13e4e6b441.png)
 
 # Assessment | Design & Ship an MLOps System

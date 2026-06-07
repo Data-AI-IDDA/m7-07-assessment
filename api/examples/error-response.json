@@ -1,0 +1,5 @@
+{
+  "error_code": "USER_NOT_FOUND",
+  "message": "User does not exist",
+  "request_id": "req-123456"
+}

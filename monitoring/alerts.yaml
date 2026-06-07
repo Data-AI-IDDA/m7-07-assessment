@@ -1,0 +1,54 @@
+groups:
+  - name: recommendation-api-alerts
+    rules:
+      - alert: HighLatencyP95
+        expr: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[5m])) > 0.12
+        for: 2m
+        labels:
+          severity: critical
+          service: recommendation-api
+        annotations:
+          summary: "p95 latency exceeded 120ms"
+          description: "Recommendation API p95 latency is above SLO threshold (120ms)"
+
+      - alert: HighErrorRate
+        expr: rate(http_requests_total{status=~"5.."}[5m]) / rate(http_requests_total[5m]) > 0.01
+        for: 2m
+        labels:
+          severity: critical
+          service: recommendation-api
+        annotations:
+          summary: "Error rate exceeded 1%"
+          description: "Service error rate is above acceptable threshold"
+
+      - alert: HighCPUUsage
+        expr: avg(rate(container_cpu_usage_seconds_total[5m])) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+          service: recommendation-api
+        annotations:
+          summary: "CPU usage above 80%"
+          description: "Sustained high CPU usage detected on recommendation service"
+
+  - name: ml-model-monitoring-alerts
+    rules:
+      - alert: ModelDriftDetected
+        expr: abs(model_feature_distribution_distance) > 0.2
+        for: 10m
+        labels:
+          severity: critical
+          service: ml-model
+        annotations:
+          summary: "Model drift detected"
+          description: "Feature distribution has significantly changed compared to training data"
+
+      - alert: ModelVersionMismatch
+        expr: increase(model_version_mismatch_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+          service: ml-model
+        annotations:
+          summary: "Model version mismatch detected"
+          description: "Serving model version does not match MLflow registry approved version"

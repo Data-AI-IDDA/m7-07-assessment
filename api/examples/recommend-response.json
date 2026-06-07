@@ -1,0 +1,20 @@
+{
+  "recommendations": [
+    {
+      "rank": 1,
+      "product_id": "p001",
+      "score": 0.95
+    },
+    {
+      "rank": 2,
+      "product_id": "p002",
+      "score": 0.91
+    }
+  ],
+  "metadata": {
+    "request_id": "req-123456",
+    "model_version": "1.0.0",
+    "recommendation_strategy": "personalized",
+    "generated_at": "2026-06-07T18:30:00Z"
+  }
+}
