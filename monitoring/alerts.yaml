@@ -1,0 +1,180 @@
+## Monitoring Alerts — Medical-Imaging Triage Assistant
+## Alert thresholds are derived from slos.yaml burn-rate targets.
+## X-Model-Version referenced in openapi.yaml (X-Model-Version response header).
+
+service: xray-triage-assistant
+platform: CloudWatch + Prometheus (DCGM) + custom metrics
+notification_channels:
+  page: PagerDuty (xray-triage-oncall)
+  ticket: Jira (MLOPS project)
+  compliance: compliance-team@xray-triage.example (email + PagerDuty)
+
+# ─── SLO BURN-RATE ALERTS ────────────────────────────────────────────────────
+
+alerts:
+
+  - name: XrayTriageAvailabilityBurnRatePage
+    description: >
+      Fast burn: availability error budget burning at 14.4× the monthly rate.
+      At this rate, 30-day error budget exhausted in < 2 hours.
+    slo: xray-triage-availability
+    severity: page
+    condition:
+      short_window: 1h
+      long_window: 6h
+      burn_rate: 14.4
+      threshold_pct: 0.1   # > 0.1% error rate in short window
+    metric: cloudwatch/ApplicationELB/HTTPCode_Target_5XX_Count
+    action: page on-call immediately
+    runbook: runbooks/rollback.md
+
+  - name: XrayTriageAvailabilityBurnRateTicket
+    description: >
+      Slow burn: availability error budget burning at 1×. Exhaustion in < 30 days.
+    slo: xray-triage-availability
+    severity: ticket
+    condition:
+      short_window: 6h
+      long_window: 3d
+      burn_rate: 1.0
+    metric: cloudwatch/ApplicationELB/HTTPCode_Target_5XX_Count
+    action: create Jira ticket, investigate within 24 hours
+
+  - name: XrayTriageLatencyBurnRatePage
+    description: >
+      Fast burn: p95 latency SLO error budget burning at 14.4×.
+      p95 > 4,000 ms for more than a brief spike.
+    slo: xray-triage-latency-p95
+    severity: page
+    condition:
+      short_window: 1h
+      long_window: 6h
+      burn_rate: 14.4
+    metric: cloudwatch/ApplicationELB/TargetResponseTime p95
+    threshold_ms: 4000
+    action: page on-call immediately
+    runbook: runbooks/rollback.md
+
+  - name: XrayTriageLatencyBurnRateTicket
+    description: Slow burn on latency SLO. Investigate Triton throughput and S3 fetch times.
+    slo: xray-triage-latency-p95
+    severity: ticket
+    condition:
+      short_window: 6h
+      long_window: 3d
+      burn_rate: 1.0
+    metric: cloudwatch/ApplicationELB/TargetResponseTime p95
+    action: create Jira ticket
+
+  - name: XrayTriageAuditCompletenessBurnRatePage
+    description: >
+      COMPLIANCE CRITICAL. Audit records are missing for recent inference events.
+      Detected by reconciliation job comparing Kafka inference.completed events
+      with RDS audit_records table. Any burn > 0 must be paged immediately.
+    slo: xray-triage-audit-completeness
+    severity: page
+    condition:
+      short_window: 1h
+      long_window: 6h
+      burn_rate: 14.4
+    metric: custom/XrayTriageAuditGapCount
+    action: page on-call AND compliance team immediately
+    escalation: compliance-team
+    runbook: runbooks/rollback.md
+
+# ─── MODEL INTEGRITY ALERTS ──────────────────────────────────────────────────
+
+  - name: XrayTriageModelVersionMismatch
+    description: >
+      One or more Triton pods are returning an X-Model-Version header that does
+      not match the current Production model version registered in MLflow.
+      Indicates a pod running a stale or incorrect model version.
+      This alert matches the X-Model-Version header defined in openapi.yaml.
+    slo: xray-triage-model-version-consistency
+    severity: page
+    condition:
+      short_window: 15m
+      long_window: 1h
+      burn_rate: 14.4
+    metric: custom/XrayTriageModelVersionMismatchCount
+    metric_description: >
+      Count of responses where X-Model-Version != current MLflow Production version.
+      Published by Ingestion Service middleware on every response.
+    threshold: 1   # any mismatch triggers alert
+    action: page on-call; investigate which pod is serving wrong version
+    runbook: runbooks/rollback.md#model-version-mismatch
+
+  - name: XrayTriageModelDriftDetected
+    description: >
+      Model performance drift detected: rolling AUC on radiologist-confirmed cases
+      has dropped more than 5 percentage points from the production baseline (0.94).
+      Computed nightly by the drift detection job.
+    severity: ticket
+    condition:
+      rolling_window: 7d
+      metric: custom/XrayTriageRollingAUC
+      threshold: < 0.89   # baseline 0.94 - 5pp = 0.89
+    action: create Jira ticket; notify ML engineering; schedule retraining review
+
+# ─── INFRASTRUCTURE ALERTS ───────────────────────────────────────────────────
+
+  - name: XrayTriageGPUUtilisationHigh
+    description: >
+      Triton worker GPU utilisation has exceeded 90% for > 5 minutes.
+      HPA should have triggered at 70% — this means autoscale is lagging or
+      max replicas (4) have been reached.
+    severity: page
+    condition:
+      metric: DCGM_FI_DEV_GPU_UTIL (DCGM Exporter → CloudWatch)
+      threshold: 90%
+      duration: 5m
+    action: page on-call; check HPA status; consider manual scale-out
+
+  - name: XrayTriageKafkaConsumerLag
+    description: >
+      Triton worker Kafka consumer group lag has exceeded 500 messages.
+      At average load (30/min), this represents > 16 minutes of backlog.
+    severity: ticket
+    condition:
+      metric: msk/consumer_lag (MSK CloudWatch)
+      consumer_group: triton-inference-workers
+      topic: inference.requested
+      threshold: 500
+    action: create Jira ticket; check Triton worker pod count and GPU health
+
+  - name: XrayTriageTritonPodCrashLoop
+    description: Triton worker pod has restarted more than 3 times in 10 minutes.
+    severity: page
+    condition:
+      metric: kubernetes/pod_restart_count
+      namespace: production
+      deployment: triton-worker
+      threshold: 3
+      window: 10m
+    action: page on-call; check pod logs; consider rollback
+    runbook: runbooks/rollback.md
+
+  - name: XrayTriageRDSConnectionExhaustion
+    description: >
+      RDS PostgreSQL free connections below 10. Audit Logger or result writer
+      may be leaking connections.
+    severity: page
+    condition:
+      metric: cloudwatch/RDS/DatabaseConnections
+      threshold: < 10
+    action: page on-call; check Audit Logger pod count; restart if connection leak confirmed
+
+# ─── DASHBOARD ───────────────────────────────────────────────────────────────
+
+dashboards:
+  - name: XRay Triage — Operations
+    url: https://cloudwatch.console.aws.amazon.com/dashboards/xray-triage-ops
+    panels:
+      - ALB p50 / p95 / p99 latency
+      - 5xx error rate
+      - GPU utilisation per pod (DCGM)
+      - Kafka consumer lag (inference.requested)
+      - Audit gap count (custom metric)
+      - X-Model-Version mismatch count (custom metric)
+      - RDS connections
+      - Active Triton replica count

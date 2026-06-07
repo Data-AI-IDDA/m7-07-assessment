@@ -1,0 +1,548 @@
+openapi: "3.1.0"
+
+info:
+  title: X-Ray Triage Assistant API
+  version: "1.0.0"
+  description: >
+    Medical imaging triage assistant — routes chest X-ray studies to radiologists
+    based on an ML urgency score. All endpoints require a Bearer token.
+    Every response carries X-Model-Version and X-Request-ID for traceability.
+  contact:
+    name: MLOps Team
+    email: mlops@xray-triage.example
+
+servers:
+  - url: https://api.xray-triage.example/v1
+    description: Production (eu-west-1)
+  - url: https://staging-api.xray-triage.example/v1
+    description: Staging
+
+security:
+  - BearerAuth: []
+
+tags:
+  - name: Triage
+    description: Sync urgency scoring for individual studies
+  - name: Batch
+    description: Async batch processing for multiple studies
+  - name: Health
+    description: Liveness and readiness probes
+
+paths:
+
+  # ─── SYNC ENDPOINT ────────────────────────────────────────────────────────
+  /studies/{study_id}/triage:
+    post:
+      operationId: triageStudy
+      tags: [Triage]
+      summary: Score a single chest X-ray study (sync, p95 ≤ 4 s)
+      description: >
+        Triggers urgency scoring for an already-uploaded DICOM study.
+        The DICOM must be uploaded to S3 via a pre-signed URL before calling
+        this endpoint. Returns the urgency score synchronously.
+        p95 latency budget: 4 seconds end-to-end.
+      parameters:
+        - $ref: "#/components/parameters/StudyId"
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TriageRequest"
+            example:
+              $ref: "#/components/examples/TriageRequestExample/value"
+      responses:
+        "200":
+          description: Urgency score produced successfully
+          headers:
+            X-Model-Version:
+              $ref: "#/components/headers/XModelVersion"
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriageResponse"
+              example:
+                $ref: "#/components/examples/TriageResponseExample/value"
+        "202":
+          description: >
+            Study accepted for processing; result will be delivered via webhook.
+            Returned when p95 budget cannot be met (e.g., GPU queue is full).
+          headers:
+            X-Model-Version:
+              $ref: "#/components/headers/XModelVersion"
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AsyncAccepted"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  # ─── ASYNC / BATCH ENDPOINT ───────────────────────────────────────────────
+  /studies/batch:
+    post:
+      operationId: submitBatch
+      tags: [Batch]
+      summary: Submit a batch of studies for async processing
+      description: >
+        Submits a list of study IDs for asynchronous urgency scoring.
+        Returns a job_id immediately. Results are delivered via webhook
+        (if configured) or polled via GET /studies/batch/{job_id}.
+        Intended for routine / scheduled worklist processing.
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchRequest"
+            example:
+              $ref: "#/components/examples/BatchRequestExample/value"
+      responses:
+        "202":
+          description: Batch accepted; processing begun asynchronously
+          headers:
+            X-Model-Version:
+              $ref: "#/components/headers/XModelVersion"
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchAccepted"
+              example:
+                $ref: "#/components/examples/BatchAcceptedExample/value"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /studies/batch/{job_id}:
+    get:
+      operationId: getBatchStatus
+      tags: [Batch]
+      summary: Poll batch job status
+      parameters:
+        - $ref: "#/components/parameters/JobId"
+        - $ref: "#/components/parameters/XRequestId"
+      responses:
+        "200":
+          description: Job status and results (if complete)
+          headers:
+            X-Model-Version:
+              $ref: "#/components/headers/XModelVersion"
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchStatus"
+              example:
+                $ref: "#/components/examples/BatchStatusExample/value"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ─── HEALTH ENDPOINTS ─────────────────────────────────────────────────────
+  /health/live:
+    get:
+      operationId: liveness
+      tags: [Health]
+      summary: Kubernetes liveness probe
+      security: []
+      responses:
+        "200":
+          description: Service is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    const: ok
+
+  /health/ready:
+    get:
+      operationId: readiness
+      tags: [Health]
+      summary: Kubernetes readiness probe — confirms Triton model is loaded
+      security: []
+      responses:
+        "200":
+          description: Service ready to accept traffic
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    const: ready
+                  model_version:
+                    type: string
+                    example: "1.0.0"
+        "503":
+          description: Not ready (model loading or Triton unhealthy)
+
+# ─── COMPONENTS ────────────────────────────────────────────────────────────
+
+components:
+
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    StudyId:
+      name: study_id
+      in: path
+      required: true
+      description: DICOM Study Instance UID
+      schema:
+        type: string
+        pattern: '^[0-9]+(\.[0-9]+)*$'
+        example: "1.2.840.10008.5.1.4.1.1.2.1"
+
+    JobId:
+      name: job_id
+      in: path
+      required: true
+      description: Batch job identifier returned by POST /studies/batch
+      schema:
+        type: string
+        format: uuid
+
+    XRequestId:
+      name: X-Request-ID
+      in: header
+      required: false
+      description: Client-supplied trace ID; echoed in response headers
+      schema:
+        type: string
+        format: uuid
+
+  headers:
+    XModelVersion:
+      description: >
+        Semantic version of the model that produced this response.
+        Monitored by alerts.yaml (XrayTriageModelVersionMismatch alert).
+      schema:
+        type: string
+        pattern: '^\d+\.\d+\.\d+$'
+        example: "1.0.0"
+    XRequestId:
+      description: Echoed request ID for distributed tracing
+      schema:
+        type: string
+        format: uuid
+
+  schemas:
+
+    TriageRequest:
+      type: object
+      required: [study_id, s3_key, dicom_series_count]
+      properties:
+        study_id:
+          type: string
+          description: DICOM Study Instance UID
+          pattern: '^[0-9]+(\.[0-9]+)*$'
+        s3_key:
+          type: string
+          description: S3 object key prefix for the DICOM study (eu-west-1 bucket)
+          example: "studies/2026/06/07/1.2.840.10008/"
+        dicom_series_count:
+          type: integer
+          minimum: 1
+          maximum: 50
+          description: Number of DICOM series in the study
+        priority:
+          type: string
+          enum: [STAT, ROUTINE]
+          default: ROUTINE
+          description: STAT requests are queued ahead of ROUTINE
+        webhook_url:
+          type: string
+          format: uri
+          description: Optional — if provided and response is 202, result posted here
+
+    TriageResponse:
+      type: object
+      required: [study_id, urgency_score, triage_class, model_version, prediction_id, processed_at]
+      properties:
+        study_id:
+          type: string
+        urgency_score:
+          type: number
+          format: float
+          minimum: 0.0
+          maximum: 1.0
+          description: Continuous urgency score; higher = more urgent
+        triage_class:
+          type: string
+          enum: [ROUTINE, URGENT, CRITICAL]
+          description: Discrete class derived from urgency_score thresholds
+        model_version:
+          type: string
+          pattern: '^\d+\.\d+\.\d+$'
+          description: Same value as X-Model-Version header
+        prediction_id:
+          type: string
+          format: uuid
+          description: Unique prediction ID — use for audit trail lookup
+        processed_at:
+          type: string
+          format: date-time
+        inference_latency_ms:
+          type: integer
+          description: Triton inference time in milliseconds (excludes DICOM fetch)
+
+    AsyncAccepted:
+      type: object
+      required: [study_id, prediction_id, status]
+      properties:
+        study_id:
+          type: string
+        prediction_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          const: QUEUED
+        estimated_completion_seconds:
+          type: integer
+
+    BatchRequest:
+      type: object
+      required: [study_ids]
+      properties:
+        study_ids:
+          type: array
+          items:
+            type: string
+          minItems: 1
+          maxItems: 500
+          description: List of DICOM Study Instance UIDs already uploaded to S3
+        priority:
+          type: string
+          enum: [STAT, ROUTINE]
+          default: ROUTINE
+        webhook_url:
+          type: string
+          format: uri
+          description: Called once when all studies in the batch are complete
+
+    BatchAccepted:
+      type: object
+      required: [job_id, study_count, status]
+      properties:
+        job_id:
+          type: string
+          format: uuid
+        study_count:
+          type: integer
+        status:
+          type: string
+          const: ACCEPTED
+        poll_url:
+          type: string
+          format: uri
+
+    BatchStatus:
+      type: object
+      required: [job_id, status, total, completed, failed]
+      properties:
+        job_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [ACCEPTED, PROCESSING, COMPLETE, PARTIAL_FAILURE, FAILED]
+        total:
+          type: integer
+        completed:
+          type: integer
+        failed:
+          type: integer
+        results:
+          type: array
+          description: Populated when status is COMPLETE or PARTIAL_FAILURE
+          items:
+            $ref: "#/components/schemas/TriageResponse"
+        errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/StudyError"
+
+    StudyError:
+      type: object
+      required: [study_id, error_code, message]
+      properties:
+        study_id:
+          type: string
+        error_code:
+          type: string
+          enum: [DICOM_NOT_FOUND, DICOM_CORRUPT, INFERENCE_TIMEOUT, INTERNAL_ERROR]
+        message:
+          type: string
+
+    Error:
+      type: object
+      required: [error_code, message, request_id]
+      properties:
+        error_code:
+          type: string
+        message:
+          type: string
+        request_id:
+          type: string
+          format: uuid
+        details:
+          type: object
+          additionalProperties: true
+
+  responses:
+    BadRequest:
+      description: Request payload is malformed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error_code: INVALID_REQUEST
+            message: "study_ids must contain at least 1 element"
+            request_id: "550e8400-e29b-41d4-a716-446655440000"
+
+    NotFound:
+      description: Study or job not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error_code: STUDY_NOT_FOUND
+            message: "Study 1.2.840.10008.5.1.4.1.1.2.1 not found in S3"
+            request_id: "550e8400-e29b-41d4-a716-446655440001"
+
+    UnprocessableEntity:
+      description: DICOM study cannot be processed (corrupt, unsupported modality)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error_code: DICOM_CORRUPT
+            message: "DICOM series 2 failed integrity check"
+            request_id: "550e8400-e29b-41d4-a716-446655440002"
+
+    TooManyRequests:
+      description: Rate limit exceeded
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+          description: Seconds until the client may retry
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+    InternalError:
+      description: Unexpected server error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error_code: INTERNAL_ERROR
+            message: "Inference worker unavailable"
+            request_id: "550e8400-e29b-41d4-a716-446655440003"
+
+    ServiceUnavailable:
+      description: Service temporarily unavailable (deployment / maintenance)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  examples:
+    TriageRequestExample:
+      value:
+        study_id: "1.2.840.10008.5.1.4.1.1.2.1"
+        s3_key: "studies/2026/06/07/1.2.840.10008.5.1.4.1.1.2.1/"
+        dicom_series_count: 3
+        priority: STAT
+
+    TriageResponseExample:
+      value:
+        study_id: "1.2.840.10008.5.1.4.1.1.2.1"
+        urgency_score: 0.87
+        triage_class: CRITICAL
+        model_version: "1.0.0"
+        prediction_id: "7f3a1b2c-d4e5-6789-abcd-ef0123456789"
+        processed_at: "2026-06-07T14:23:01.412Z"
+        inference_latency_ms: 612
+
+    BatchRequestExample:
+      value:
+        study_ids:
+          - "1.2.840.10008.5.1.4.1.1.2.1"
+          - "1.2.840.10008.5.1.4.1.1.2.2"
+          - "1.2.840.10008.5.1.4.1.1.2.3"
+        priority: ROUTINE
+        webhook_url: "https://ris.hospital.example/webhooks/triage-complete"
+
+    BatchAcceptedExample:
+      value:
+        job_id: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+        study_count: 3
+        status: ACCEPTED
+        poll_url: "https://api.xray-triage.example/v1/studies/batch/a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+
+    BatchStatusExample:
+      value:
+        job_id: "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+        status: COMPLETE
+        total: 3
+        completed: 3
+        failed: 0
+        results:
+          - study_id: "1.2.840.10008.5.1.4.1.1.2.1"
+            urgency_score: 0.87
+            triage_class: CRITICAL
+            model_version: "1.0.0"
+            prediction_id: "7f3a1b2c-d4e5-6789-abcd-ef0123456789"
+            processed_at: "2026-06-07T14:23:01.412Z"
+            inference_latency_ms: 612
+          - study_id: "1.2.840.10008.5.1.4.1.1.2.2"
+            urgency_score: 0.23
+            triage_class: ROUTINE
+            model_version: "1.0.0"
+            prediction_id: "8a4b2c3d-e5f6-7890-abcd-ef1234567891"
+            processed_at: "2026-06-07T14:23:03.101Z"
+            inference_latency_ms: 594
+          - study_id: "1.2.840.10008.5.1.4.1.1.2.3"
+            urgency_score: 0.61
+            triage_class: URGENT
+            model_version: "1.0.0"
+            prediction_id: "9b5c3d4e-f6a7-8901-bcde-f12345678902"
+            processed_at: "2026-06-07T14:23:04.887Z"
+            inference_latency_ms: 631

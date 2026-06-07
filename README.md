@@ -1,128 +1,96 @@
-![logo_ironhack_blue 7](https://user-images.githubusercontent.com/23629340/40541063-a07a0a8a-601a-11e8-91b5-2f13e4e6b441.png)
+# Medical-Imaging Triage Assistant — MLOps Design Dossier
 
-# Assessment | Design & Ship an MLOps System
+## Executive Summary
 
-## Overview
+This repository contains the complete MLOps design for a medical-imaging triage assistant (Scenario Z). The system accepts chest X-ray DICOM studies from radiology information systems (RIS), scores each study's urgency using a GPU-accelerated deep learning model, and routes the result back to radiologists for prioritised review. The architecture is event-driven, with Amazon MSK (Kafka) as the backbone: every state transition — study ingested, inference requested, result produced — is a durable Kafka event. An independent Audit Logger consumes all topics and writes immutable records to RDS PostgreSQL, making audit compliance a structural property of the architecture rather than an operational discipline. The regulated environment is served by single-region AWS eu-west-1 storage (data residency), MLflow model versioning with AWS CodePipeline approval gates (sign-off), and a comprehensive SLO + burn-rate alert stack (observability).
 
-You will produce a complete MLOps design dossier for a fresh business scenario, integrating every artifact you've practiced this week. The deliverable is a single repository that another team could pick up on Monday and start building from. No model training, no notebooks — this is a systems and operations exercise.
+---
 
-The assessment covers the full Unit 7 arc: architecture → lifecycle → packaging → API contract → capacity & SLOs → CI/CD & monitoring. You will reuse every skill from the week's labs.
+## Key Numbers
 
-**Time budget:** Friday class. **Submission deadline:** Sunday 7 Jun 2026, 23:59 local time.
+| Parameter | Value |
+|-----------|-------|
+| Average throughput | 30 studies / minute (0.50 RPS) |
+| Peak throughput | 100 studies / minute (1.67 RPS) |
+| Payload per study | up to 80 MB (DICOM multi-slice) |
+| p95 latency budget | 4,000 ms (estimated actual: ~2,150 ms) |
+| p99 latency budget | 8,000 ms |
+| Availability SLO | 99.9% (≤ 43.8 min downtime / month) |
+| Audit completeness SLO | 99.99% |
+| Model serving | NVIDIA Triton on `g4dn.xlarge` (T4 GPU) |
+| Model size | ~300 MB ONNX (mounted from S3, not baked) |
+| Baseline replicas | 2 Triton pods (autoscale to 4 at peak) |
+| Monthly cost estimate | ~$2,282 (on-demand; ~$1,400 with 1-yr reserved GPU) |
+| Data residency | AWS eu-west-1 only; no cross-region replication |
 
-## Learning Goals Verified
+---
 
-This assessment verifies that you can:
+## Architecture Diagram
 
-- Translate a business scenario into a defensible architecture
-- Specify the MLOps lifecycle and registry that surrounds a production model
-- Package a containerized inference service with a slim, secure image
-- Author a complete API contract (OpenAPI 3.1) with sync, batch, and async endpoints
-- Plan capacity, SLOs, and a meaningful load test
-- Wire up CI/CD and monitoring with explicit gates and burn-rate alerts
-- Write a rollback runbook a tired on-call could execute
-
-## Pick One Scenario
-
-You **must** pick a scenario you did **not** use in earlier labs. Choose one:
-
-### Scenario X — Personalized in-app recommendations (B2C retail)
-
-A mobile retail app needs personalized product recommendations rendered on every home-screen load. ~800 RPS at peak, p95 latency budget 120 ms end-to-end. Personalization signals include the user's last 30 days of browsing and purchases. Cold-start users (no history) must still get reasonable recommendations. The product team will run A/B tests against the model continuously.
-
-### Scenario Y — Predictive maintenance for industrial sensors (B2B IoT)
-
-A factory automation product ingests vibration and temperature time-series from ~50,000 industrial sensors. The model predicts which sensors will fail in the next 72 hours. Decisions are made by maintenance schedulers reviewing a daily report; a small subset of critical sensors needs near-real-time alerting (<5 minutes from anomaly to alert). Data arrives via MQTT to a cloud ingestion layer.
-
-### Scenario Z — Medical-imaging triage assistant (B2B healthcare)
-
-A radiology workflow tool routes chest X-ray studies to radiologists based on a model's urgency score. ~30 studies/minute average, 100/minute peak. Each study can be up to 80 MB across multiple DICOM slices. p95 latency budget 4 seconds. **Regulated environment** — every prediction must be auditable; model promotion requires sign-off; data residency rules apply.
-
-## Deliverables
-
-Your submission is a single Git repository with this structure:
-
-```
-README.md                          # 1-page navigation + executive summary
-architecture/
-  architecture.md                  # diagram (Mermaid or PNG + source)
-  JUSTIFICATION.md                 # pattern choice and trade-offs
-  adr/
-    0001-<slug>.md                 # the single most consequential trade-off
-    0002-<slug>.md                 # one more
-lifecycle/
-  lifecycle.md                     # end-to-end diagram
-  model-registry.yaml              # registry spec
-container/
-  Dockerfile                       # multi-stage; will not be built, but must be reviewable
-  README.md                        # image plan: bake-vs-mount, base, size estimate
-api/
-  openapi.yaml                     # full 3.1 spec, lint-clean
-  examples/                        # sample request/response payloads
-serving/
-  capacity-plan.md
-  slos.yaml
-  load-test-plan.md
-cicd/
-  .github/workflows/deploy-model.yml
-monitoring/
-  alerts.yaml
-runbooks/
-  rollback.md
+```mermaid
+graph TB
+    subgraph Client["Client Layer (RIS / PACS)"]
+        C1[Radiologist Workstation]
+    end
+    subgraph VPC["AWS eu-west-1 — Single VPC"]
+        AG[ALB] --> IS[Ingestion Service]
+        IS --> MSK[Amazon MSK / Kafka]
+        MSK --> TW[Triton Workers\ng4dn.xlarge × 2-4]
+        MSK --> AL[Audit Logger]
+        MSK --> NS[Notification Service]
+        TW --> S3[(DICOM S3\neu-west-1)]
+        TW --> RDS[(RDS PostgreSQL)]
+        AL --> RDS
+        MLF[MLflow Registry] -.-> TW
+    end
+    C1 -->|Upload DICOM| S3
+    C1 -->|POST /triage| AG
+    NS -->|Webhook result| C1
 ```
 
-Yes, it's a lot. None of it is new — you've produced every piece this week. The assessment is whether you can put them together **coherently around one scenario** with consistent assumptions, consistent terminology, and no contradictions.
+Full diagram with numbered data-flow steps: [architecture/architecture.md](architecture/architecture.md)
 
-## What "coherent" means
+---
 
-This is the bar that separates an A from a B:
+## Navigation
 
-- **The capacity plan assumes the same RPS and latency budget the SLO file declares.**
-- **The OpenAPI spec's `X-Model-Version` header appears in the monitoring alert that detects mismatches.**
-- **The rollback runbook's trigger thresholds match the alerts defined in `monitoring/alerts.yaml`.**
-- **The Dockerfile and the capacity plan agree on whether the model is baked in or mounted.**
-- **The CI/CD pipeline tags images with the same scheme the registry expects.**
+| Area | Primary Artifact |
+|------|-----------------|
+| Architecture diagram + data flow | [architecture/architecture.md](architecture/architecture.md) |
+| Pattern justification + trade-off table | [architecture/JUSTIFICATION.md](architecture/JUSTIFICATION.md) |
+| ADR: Event-driven Kafka backbone | [architecture/adr/0001-event-driven-kafka-backbone.md](architecture/adr/0001-event-driven-kafka-backbone.md) |
+| ADR: Single-region S3 data residency | [architecture/adr/0002-single-region-s3-data-residency.md](architecture/adr/0002-single-region-s3-data-residency.md) |
+| MLOps lifecycle diagram + stage gates | [lifecycle/lifecycle.md](lifecycle/lifecycle.md) |
+| Model registry specification | [lifecycle/model-registry.yaml](lifecycle/model-registry.yaml) |
+| Dockerfile (multi-stage, mount strategy) | [container/Dockerfile](container/Dockerfile) |
+| Container image plan | [container/README.md](container/README.md) |
+| OpenAPI 3.1 contract | [api/openapi.yaml](api/openapi.yaml) |
+| Sample request/response payloads | [api/examples/](api/examples/) |
+| Capacity plan + replica math | [serving/capacity-plan.md](serving/capacity-plan.md) |
+| SLO definitions (4 SLOs) | [serving/slos.yaml](serving/slos.yaml) |
+| Load test plan (5 scenarios, k6) | [serving/load-test-plan.md](serving/load-test-plan.md) |
+| CI/CD pipeline (6-stage GitHub Actions) | [cicd/.github/workflows/deploy-model.yml](cicd/.github/workflows/deploy-model.yml) |
+| Monitoring alerts (burn-rate + model integrity) | [monitoring/alerts.yaml](monitoring/alerts.yaml) |
+| Rollback runbook | [runbooks/rollback.md](runbooks/rollback.md) |
 
-A bag of disconnected artifacts is a fail. A consistent system is a pass.
+---
 
-## Top-level README
+## Coherence Guarantees
 
-Your repo's root `README.md` must include:
+The following cross-artifact invariants are intentional and verified:
 
-1. **One-paragraph executive summary** — what the system does and which scenario it solves
-2. **Architecture diagram** — embedded or linked
-3. **Key numbers** — a small table: target RPS, p95 budget, SLO objectives, model size, hardware choice, monthly cost estimate
-4. **Navigation** — links to each sub-directory's primary artifact
-5. **Open questions** — 2–3 honest things you'd need to confirm with the team if you were building this Monday
+- **RPS consistency:** `serving/capacity-plan.md` and `serving/slos.yaml` both declare 100 studies/min peak, 1.67 RPS, p95 ≤ 4,000 ms.
+- **X-Model-Version traceability:** The `X-Model-Version` response header defined in `api/openapi.yaml` is the exact metric source for the `XrayTriageModelVersionMismatch` alert in `monitoring/alerts.yaml`.
+- **Rollback thresholds match alerts:** `runbooks/rollback.md` Step 2 references the `XrayTriageModelVersionMismatch > 0` threshold, which matches the alert definition in `monitoring/alerts.yaml`.
+- **Bake vs mount consistency:** `container/Dockerfile` uses S3 model mount; `serving/capacity-plan.md` accounts for 15-second model sync at pod startup; `lifecycle/model-registry.yaml` specifies `triton-repo` S3 path.
+- **Image tag scheme:** CI/CD pipeline tags images `{git_sha}-{model_version}`; `lifecycle/model-registry.yaml` declares `image_tag_format: "{git_sha}-{model_version}"`.
 
-The README is what a reviewer reads first. Make it earn the rest.
+---
 
-## Submission
+## Open Questions
 
-Open a Pull Request to the assessment repository with the full directory structure above. Paste the PR link as your deliverable.
+1. **DICOM upload ownership:** The current design requires clients to upload DICOM to S3 via pre-signed URL before calling the triage API. This requires RIS vendors to integrate with S3 directly. If vendors cannot do this, we need a DICOM ingestion proxy (adds ~500 ms to latency budget and increases API complexity). Needs confirmation with the RIS integration team before implementation.
 
-**Deadline:** Sunday 7 Jun 2026, 23:59 local time. Late submissions are scored at 70% maximum.
+2. **Jurisdiction granularity of data residency:** The current design guarantees EU-level data residency (eu-west-1). Some hospital contracts may require country-level residency (e.g., data cannot leave Ireland). AWS eu-west-1 is Ireland — this is likely sufficient, but legal must confirm. If a customer requires Germany-only residency, we need eu-central-1 and separate per-customer deployment.
 
-## Grading Rubric
-
-| Area | Weight | What we look for |
-|---|---|---|
-| Architecture coherence | 20% | Diagram, justification, ADRs hang together and address the scenario |
-| Lifecycle & registry | 15% | Specific gates, named approvers, lineage fields, not generic |
-| Container plan | 10% | Multi-stage, bake-vs-mount justified, image size estimate sane |
-| API contract | 15% | OpenAPI lint-clean, sync+batch+async, structured errors, observability headers |
-| Capacity & SLOs | 15% | Latency budget balances, replica math defensible, SLOs measurable |
-| CI/CD pipeline | 10% | Multi-stage, dependency-chained, security scan, env-gated production |
-| Monitoring & alerts | 10% | Multi-window burn-rate, drift signal, model-version mismatch alert |
-| Rollback runbook | 5% | Checklist-format, measurable triggers, sub-page length |
-
-Coherence across these areas is judged in addition to each area individually — a fragmented submission can score well on each piece and still fail.
-
-## Tips
-
-- **Start with the executive summary.** If you can write one paragraph that fits the whole system, the pieces will line up. If you can't, the pieces aren't aligned yet.
-- **Reuse the artifacts** you produced this week as starting points — adapt them to the new scenario, don't rewrite from scratch.
-- **Pick the easy scenario for your context.** Scenario Z (medical imaging) is the hardest because of the regulatory dimension; Scenario X is the most familiar shape. Pick what you can execute well, not what sounds impressive.
-- **Cut, don't pad.** A tight 50-page repo beats a sprawling 150-page one. Be specific.
-
-Good luck.
+3. **Radiologist feedback loop latency:** The drift detection SLO (`XrayTriageModelDriftDetected`) depends on radiologist-confirmed urgency labels flowing back into the system. The mechanism for this feedback (RIS integration, manual labelling portal, or structured override API) is unspecified. Without it, drift detection has no ground truth signal. This must be designed before the first model version goes stale.
