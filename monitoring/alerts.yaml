@@ -1,0 +1,37 @@
+groups:
+  - name: PredictiveMaintenanceAlerts
+    rules:
+      - alert: AvailabilityBurnFast
+        expr: |
+          sum(rate(inference_error_rate_total{job="sensor-inference"}[5m])) 
+          / 
+          sum(rate(inference_requests_total{job="sensor-inference"}[5m])) > 0.01
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "High error rate on predictive maintenance inference"
+          description: "Error rate is > 1% for 5 minutes. Check queue and pods."
+          runbook: "runbooks/rollback.md"
+
+      - alert: LatencyBurnFast
+        expr: |
+          histogram_quantile(0.95, sum(rate(job_queue_processing_seconds_bucket{job="sensor-inference"}[5m])) by (le)) > 300
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "Processing latency exceeding 5-minute SLA"
+          description: "Queue depth is growing faster than consumption. Scale up needed."
+
+      - alert: ModelVersionMismatch
+        expr: |
+          count by (pod) (inference_requests_total) 
+          unless 
+          count by (pod) (inference_requests_total{X_Model_Version="1.2.0"})
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pods are reporting mismatched X-Model-Version headers"
+          description: "Expected 1.2.0 based on latest deployment, but some pods disagree."

@@ -1,0 +1,9 @@
+{
+  "sensor_id": "sens-9938a",
+  "timestamp": "2026-06-07T14:22:11Z",
+  "features": {
+    "vibration_hz": 145.2,
+    "temp_celsius": 88.5,
+    "operational_hours": 4500
+  }
+}

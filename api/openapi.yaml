@@ -1,0 +1,146 @@
+openapi: 3.1.0
+info:
+  title: Predictive Maintenance Inference API
+  description: Predicts industrial sensor failures within 72 hours using XGBoost.
+  version: 1.2.0
+servers:
+  - url: https://inference.factory-auto.internal/v1
+paths:
+  /predict/sync:
+    post:
+      summary: Synchronous prediction for a single sensor.
+      operationId: predictSync
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PredictionRequest'
+            examples:
+              StandardRequest:
+                $ref: 'examples/request.json'
+      responses:
+        '200':
+          description: Successful prediction
+          headers:
+            X-Model-Version:
+              schema:
+                type: string
+              description: Version of the active model
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PredictionResponse'
+              examples:
+                StandardResponse:
+                  $ref: 'examples/response.json'
+        '400':
+          description: Invalid payload or missing features
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              
+  /predict/batch:
+    post:
+      summary: Batch prediction for multiple sensors.
+      operationId: predictBatch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/PredictionRequest'
+      responses:
+        '200':
+          description: Successful batch prediction
+          headers:
+            X-Model-Version:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PredictionResponse'
+
+  /webhooks/mqtt:
+    post:
+      summary: Asynchronous webhook for MQTT critical sensor events.
+      description: Returns 202 Accepted immediately. Result is pushed to the alerting service if failure probability is high.
+      operationId: predictAsyncWebhook
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PredictionRequest'
+      responses:
+        '202':
+          description: Event accepted for processing.
+
+components:
+  schemas:
+    PredictionRequest:
+      type: object
+      required:
+        - sensor_id
+        - timestamp
+        - features
+      properties:
+        sensor_id:
+          type: string
+          example: "sens-9938a"
+        timestamp:
+          type: string
+          format: date-time
+        features:
+          type: object
+          required:
+            - vibration_hz
+            - temp_celsius
+            - operational_hours
+          properties:
+            vibration_hz:
+              type: number
+              example: 145.2
+            temp_celsius:
+              type: number
+              example: 88.5
+            operational_hours:
+              type: integer
+              example: 4500
+
+    PredictionResponse:
+      type: object
+      required:
+        - sensor_id
+        - failure_probability
+        - alert_required
+      properties:
+        sensor_id:
+          type: string
+          example: "sens-9938a"
+        failure_probability:
+          type: number
+          format: float
+          example: 0.89
+        alert_required:
+          type: boolean
+          example: true
+
+    ErrorResponse:
+      type: object
+      required:
+        - error_code
+        - message
+      properties:
+        error_code:
+          type: string
+          example: "VALIDATION_ERROR"
+        message:
+          type: string
+          example: "Missing required feature 'vibration_hz'"
