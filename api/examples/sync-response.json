@@ -1,0 +1,12 @@
+{
+  "userId": "u_8830121",
+  "modelVersion": "v2.3.1",
+  "coldStart": false,
+  "recommendations": [
+    { "itemId": "sku_10241", "score": 0.912, "rank": 1 },
+    { "itemId": "sku_55012", "score": 0.874, "rank": 2 },
+    { "itemId": "sku_22119", "score": 0.801, "rank": 3 },
+    { "itemId": "sku_77804", "score": 0.766, "rank": 4 },
+    { "itemId": "sku_31550", "score": 0.742, "rank": 5 }
+  ]
+}

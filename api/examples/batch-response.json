@@ -1,0 +1,22 @@
+{
+  "modelVersion": "v2.3.1",
+  "results": [
+    {
+      "userId": "u_8830121",
+      "recommendations": [
+        { "itemId": "sku_10241", "score": 0.912, "rank": 1 },
+        { "itemId": "sku_55012", "score": 0.874, "rank": 2 }
+      ]
+    },
+    {
+      "userId": "u_4410987",
+      "error": {
+        "type": "https://errors.example.com/features-unavailable",
+        "title": "Feature store lookup failed",
+        "status": 503,
+        "detail": "User feature fetch timed out; no fallback candidates available.",
+        "requestId": "req_9c2f1a"
+      }
+    }
+  ]
+}

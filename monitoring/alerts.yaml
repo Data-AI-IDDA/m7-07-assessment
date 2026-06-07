@@ -1,0 +1,157 @@
+# Monitoring & Alerts — Recommendation Service (Scenario X)
+# Prometheus-style alerting rules. Thresholds derive from serving/slos.yaml and are
+# mirrored by runbooks/rollback.md triggers and the CI canary-watch step.
+groups:
+  # --- Multi-window, multi-burn-rate availability alerts (SLO 99.9%) ----------
+  - name: availability-burn-rate
+    rules:
+      - alert: ErrorBudgetBurnFast
+        # 14.4x burn over 1h (and 5m) => exhausts 30d budget in ~2 days. Page.
+        expr: |
+          (
+            slo:error_ratio:rate1h{service="recommendation-service"} > (14.4 * 0.001)
+            and
+            slo:error_ratio:rate5m{service="recommendation-service"} > (14.4 * 0.001)
+          )
+        for: 2m
+        labels: { severity: page, slo: availability, window: fast }
+        annotations:
+          summary: "Fast error-budget burn (14.4x) on recommendation-service"
+          runbook: runbooks/rollback.md
+          description: "1h & 5m error ratio exceed 14.4x the 0.1% budget. Likely bad release."
+
+      - alert: ErrorBudgetBurnSlow
+        # 6x burn over 6h (and 30m). Page.
+        expr: |
+          (
+            slo:error_ratio:rate6h{service="recommendation-service"} > (6 * 0.001)
+            and
+            slo:error_ratio:rate30m{service="recommendation-service"} > (6 * 0.001)
+          )
+        for: 5m
+        labels: { severity: page, slo: availability, window: slow }
+        annotations:
+          summary: "Slow error-budget burn (6x) on recommendation-service"
+          runbook: runbooks/rollback.md
+
+      - alert: ErrorBudgetBurnTrend
+        expr: |
+          (
+            slo:error_ratio:rate24h{service="recommendation-service"} > (3 * 0.001)
+            and
+            slo:error_ratio:rate2h{service="recommendation-service"} > (3 * 0.001)
+          )
+        for: 15m
+        labels: { severity: ticket, slo: availability, window: trend }
+        annotations:
+          summary: "Sustained 3x error-budget burn — investigate before it pages"
+          runbook: runbooks/rollback.md
+
+  # --- Latency SLO (p95 <= 120ms, p99 <= 200ms) ------------------------------
+  - name: latency
+    rules:
+      - alert: LatencyP95Breach
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(http_request_duration_seconds_bucket{route="/v1/recommendations"}[5m])) by (le)
+          ) > 0.120
+        for: 5m
+        labels: { severity: page, slo: latency }
+        annotations:
+          summary: "p95 latency > 120ms for 5m"
+          runbook: runbooks/rollback.md
+          description: "Breaches the capacity-plan latency budget. Check inference + store latency."
+
+      - alert: LatencyP99Breach
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket{route="/v1/recommendations"}[5m])) by (le)
+          ) > 0.200
+        for: 10m
+        labels: { severity: ticket, slo: latency }
+        annotations:
+          summary: "p99 latency > 200ms for 10m"
+          runbook: runbooks/rollback.md
+
+  # --- Model-version mismatch (ties to api X-Model-Version + registry) --------
+  - name: model-version
+    rules:
+      - alert: ModelVersionMismatch
+        # The X-Model-Version served must equal the registry's current production
+        # (or active canary) version. Any other version serving traffic is a mismatch.
+        expr: |
+          sum by (model_version) (
+            rate(http_responses_total{service="recommendation-service", model_version!=""}[5m])
+          )
+          unless on (model_version)
+          registry_active_model_version{service="recommendation-service"} == 1
+        for: 5m
+        labels: { severity: page, category: release-integrity }
+        annotations:
+          summary: "Serving an unexpected X-Model-Version"
+          runbook: runbooks/rollback.md
+          description: >
+            A model_version is serving production traffic that is not the registry's
+            active production/canary version. Indicates a bad rollout, stale pod, or
+            mis-routed A/B variant. Reconcile against lifecycle/model-registry.yaml.
+
+      - alert: UnexpectedModelVersionCount
+        # Outside canary windows, exactly one production version should serve traffic.
+        expr: |
+          count(count by (model_version) (
+            rate(http_responses_total{service="recommendation-service", env="production", model_version!=""}[5m])
+          )) > 2
+        for: 10m
+        labels: { severity: ticket, category: release-integrity }
+        annotations:
+          summary: "More than 2 model versions serving in production"
+          runbook: runbooks/rollback.md
+
+  # --- Data / prediction drift ----------------------------------------------
+  - name: drift
+    rules:
+      - alert: FeatureDriftHigh
+        # PSI of key serving features vs training reference distribution.
+        expr: model_feature_psi{service="recommendation-service"} > 0.2
+        for: 30m
+        labels: { severity: ticket, category: drift }
+        annotations:
+          summary: "Feature drift (PSI > 0.2) detected"
+          runbook: runbooks/rollback.md
+          description: "Serving feature distribution diverged from training reference. Investigate data pipeline / consider retrain."
+
+      - alert: PredictionDistributionShift
+        # Score distribution / cold-start rate moved sharply — proxy for silent failure.
+        expr: |
+          abs(
+            avg_over_time(model_coldstart_ratio{service="recommendation-service"}[1h])
+            - avg_over_time(model_coldstart_ratio{service="recommendation-service"}[24h] offset 24h)
+          ) > 0.1
+        for: 30m
+        labels: { severity: ticket, category: drift }
+        annotations:
+          summary: "Cold-start ratio shifted >10pp vs yesterday"
+          runbook: runbooks/rollback.md
+
+  # --- Saturation / capacity (ties to capacity-plan.md) ----------------------
+  - name: saturation
+    rules:
+      - alert: HPAAtMax
+        expr: kube_horizontalpodautoscaler_status_current_replicas{hpa="recommendation-service"} >= 20
+        for: 5m
+        labels: { severity: page, category: capacity }
+        annotations:
+          summary: "HPA pinned at max (20) — capacity ceiling reached"
+          runbook: runbooks/rollback.md
+          description: "Traffic exceeds planned 2x peak headroom. Raise ceiling or shed load."
+
+      - alert: DependencyLatencyHigh
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(dependency_request_duration_seconds_bucket{dep=~"feature-store|candidate-store"}[5m])) by (le, dep)
+          ) > 0.030
+        for: 5m
+        labels: { severity: ticket, category: capacity }
+        annotations:
+          summary: "Feature/candidate store p95 > 30ms (eats latency budget)"
+          runbook: runbooks/rollback.md

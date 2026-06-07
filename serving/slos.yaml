@@ -1,0 +1,55 @@
+# SLOs — Recommendation Service (Scenario X)
+# Numbers are consistent with serving/capacity-plan.md and drive monitoring/alerts.yaml.
+service: recommendation-service
+scenario: X
+owner: serving-team
+slo_window: 30d   # rolling
+
+indicators:
+  - name: availability
+    description: Fraction of successful (non-5xx) responses to /v1/recommendations.
+    sli: "sum(rate(http_requests_total{route='/v1/recommendations',code!~'5..'}[w])) / sum(rate(http_requests_total{route='/v1/recommendations'}[w]))"
+    objective: 0.999            # 99.9% -> error budget = 0.1% of requests over 30d
+    unit: ratio
+
+  - name: latency_p95
+    description: p95 end-to-end latency of /v1/recommendations.
+    sli: "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{route='/v1/recommendations'}[w])) by (le))"
+    objective_ms: 120           # matches capacity-plan latency budget
+    unit: milliseconds
+
+  - name: latency_p99
+    description: p99 end-to-end latency (tail guard).
+    sli: "histogram_quantile(0.99, sum(rate(http_request_duration_seconds_bucket{route='/v1/recommendations'}[w])) by (le))"
+    objective_ms: 200
+    unit: milliseconds
+
+  - name: error_rate
+    description: Application error rate (4xx excluding 429 + all 5xx) on the hot path.
+    objective: 0.005            # < 0.5%
+    unit: ratio
+
+error_budget:
+  availability:
+    objective: 0.999
+    budget_ratio: 0.001        # 0.1%
+    # Burn-rate alert thresholds in monitoring/alerts.yaml derive from this budget.
+    burn_rate_windows:
+      - { name: fast, long: 1h,  short: 5m,  burn_rate: 14.4, severity: page }
+      - { name: slow, long: 6h,  short: 30m, burn_rate: 6,    severity: page }
+      - { name: trend, long: 24h, short: 2h, burn_rate: 3,    severity: ticket }
+
+# Latency budget breakdown (informational; authoritative table in capacity-plan.md)
+latency_budget_ms:
+  ingress_auth_routing: 15
+  feature_fetch: 25
+  candidate_fetch: 20
+  inference: 50
+  serialization: 10
+  total: 120
+
+scale_assumptions:    # cross-checked against capacity-plan.md
+  peak_rps: 800
+  per_pod_rps: 100
+  min_replicas: 8
+  max_replicas: 20

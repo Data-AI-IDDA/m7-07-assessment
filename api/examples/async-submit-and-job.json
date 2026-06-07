@@ -1,0 +1,25 @@
+{
+  "_comment": "Two payloads: the async submit request, and the 202/job-poll responses.",
+  "submitRequest": {
+    "segmentId": "seg_lapsed_30d",
+    "numResults": 20,
+    "callbackUrl": "https://hooks.example.com/recsys/jobs"
+  },
+  "acceptedResponse_202": {
+    "jobId": "3f1a8c2e-7b44-4f0d-9a11-2c5e9d8f0a31",
+    "status": "queued",
+    "submittedAt": "2026-06-07T10:15:00Z"
+  },
+  "jobPoll_running": {
+    "jobId": "3f1a8c2e-7b44-4f0d-9a11-2c5e9d8f0a31",
+    "status": "running",
+    "submittedAt": "2026-06-07T10:15:00Z"
+  },
+  "jobPoll_succeeded": {
+    "jobId": "3f1a8c2e-7b44-4f0d-9a11-2c5e9d8f0a31",
+    "status": "succeeded",
+    "submittedAt": "2026-06-07T10:15:00Z",
+    "completedAt": "2026-06-07T10:18:42Z",
+    "resultUri": "s3://recsys-jobs/3f1a8c2e/results.jsonl"
+  }
+}
