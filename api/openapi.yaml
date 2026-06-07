@@ -1,0 +1,576 @@
+openapi: "3.1.0"
+
+info:
+  title: Retail Recommendation Service API
+  version: "1.0.0"
+  description: |
+    Serves personalized product recommendations for a B2C mobile retail application.
+    Supports synchronous single-user requests, synchronous batch requests, and
+    asynchronous batch jobs for large-scale pre-computation.
+
+servers:
+  - url: https://api.internal/v1
+    description: Production
+
+  - url: https://api.staging.internal/v1
+    description: Staging
+
+tags:
+  - name: recommend
+    description: Recommendation endpoints
+  - name: batch
+    description: Asynchronous batch job management
+  - name: health
+    description: Service health and readiness
+
+paths:
+  /recommend:
+    post:
+      operationId: getRecommendations
+      summary: Get personalized recommendations for a single user
+      tags: [recommend]
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+        - $ref: "#/components/parameters/XExperimentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RecommendRequest"
+            example:
+              $ref: "#/components/examples/RecommendRequestExample/value"
+      responses:
+        "200":
+          description: Ranked list of recommended products
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestId"
+            X-Model-Version:
+              $ref: "#/components/headers/XModelVersion"
+            X-Experiment-ID:
+              $ref: "#/components/headers/XExperimentId"
+            X-Latency-Ms:
+              $ref: "#/components/headers/XLatencyMs"
+            X-Serving-Variant:
+              $ref: "#/components/headers/XServingVariant"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecommendResponse"
+              example:
+                $ref: "#/components/examples/RecommendResponseExample/value"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  /recommend/batch:
+    post:
+      operationId: getBatchRecommendationsSync
+      summary: Get recommendations for multiple users in a single synchronous call
+      description: |
+        Accepts up to 50 user requests and returns recommendations for each.
+        Total response time scales with the largest individual request in the batch.
+        For batches larger than 50 users, use the async /jobs endpoint.
+      tags: [recommend]
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchRecommendRequest"
+      responses:
+        "200":
+          description: Recommendations for each user in the batch
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestId"
+            X-Model-Version:
+              $ref: "#/components/headers/XModelVersion"
+            X-Latency-Ms:
+              $ref: "#/components/headers/XLatencyMs"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchRecommendResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /jobs:
+    post:
+      operationId: createBatchJob
+      summary: Submit an asynchronous batch recommendation job
+      description: |
+        Enqueues a batch job for large-scale pre-computation (> 50 users).
+        Returns a job ID immediately. Poll GET /jobs/{job_id} for status.
+      tags: [batch]
+      parameters:
+        - $ref: "#/components/parameters/XRequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobSubmitRequest"
+      responses:
+        "202":
+          description: Job accepted
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/XRequestId"
+            Location:
+              description: URL to poll for job status
+              schema:
+                type: string
+                format: uri
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobSubmitResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /jobs/{job_id}:
+    get:
+      operationId: getJobStatus
+      summary: Poll the status of an async batch job
+      tags: [batch]
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Job status and result location when complete
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JobStatusResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /healthz:
+    get:
+      operationId: liveness
+      summary: Liveness probe
+      tags: [health]
+      responses:
+        "200":
+          description: Pod is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+
+  /readyz:
+    get:
+      operationId: readiness
+      summary: Readiness probe — fails until FAISS index and model are loaded
+      tags: [health]
+      responses:
+        "200":
+          description: Pod is ready to serve traffic
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessResponse"
+        "503":
+          description: Pod is not ready (model still loading)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessResponse"
+
+components:
+  parameters:
+    XRequestId:
+      name: X-Request-ID
+      in: header
+      description: Client-supplied idempotency / trace token. Echoed in response.
+      schema:
+        type: string
+        maxLength: 64
+
+    XExperimentId:
+      name: X-Experiment-ID
+      in: header
+      description: A/B experiment identifier assigned by the gateway. Used for variant attribution.
+      schema:
+        type: string
+        maxLength: 64
+
+  headers:
+    XRequestId:
+      description: Echoed from request or generated by service
+      schema:
+        type: string
+
+    XModelVersion:
+      description: Semantic version + git SHA of the model that served this request e.g. v1.4.2-a1b2c3d4
+      schema:
+        type: string
+
+    XExperimentId:
+      description: Experiment identifier used for this response
+      schema:
+        type: string
+
+    XLatencyMs:
+      description: Total inference latency in milliseconds (excludes network)
+      schema:
+        type: number
+        format: float
+
+    XServingVariant:
+      description: Which model variant served this request (champion / challenger_1 / fallback)
+      schema:
+        type: string
+        enum: [champion, challenger_1, challenger_2, fallback]
+
+  schemas:
+    RecommendRequest:
+      type: object
+      required: [user_id, context]
+      properties:
+        user_id:
+          type: string
+          description: Stable user identifier. Null or absent triggers cold-start fallback.
+          maxLength: 128
+        context:
+          $ref: "#/components/schemas/RequestContext"
+        num_results:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+          description: Number of ranked items to return
+        exclude_item_ids:
+          type: array
+          items:
+            type: string
+          maxItems: 500
+          description: Items to exclude from results (already in cart, recently shown, etc.)
+
+    RequestContext:
+      type: object
+      required: [surface]
+      properties:
+        surface:
+          type: string
+          enum: [home_screen, search_results, cart, pdp_related]
+          description: UI surface requesting recommendations
+        session_id:
+          type: string
+          maxLength: 64
+        platform:
+          type: string
+          enum: [ios, android, web]
+        timestamp_utc:
+          type: string
+          format: date-time
+
+    RecommendResponse:
+      type: object
+      required: [user_id, items, metadata]
+      properties:
+        user_id:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecommendedItem"
+        metadata:
+          $ref: "#/components/schemas/ResponseMetadata"
+
+    RecommendedItem:
+      type: object
+      required: [item_id, score, rank]
+      properties:
+        item_id:
+          type: string
+        score:
+          type: number
+          format: float
+          description: Model relevance score (higher = more relevant)
+        rank:
+          type: integer
+          minimum: 1
+        reason_code:
+          type: string
+          enum: [personalized, trending, cold_start_popular, editorial]
+          description: Why this item was surfaced
+
+    ResponseMetadata:
+      type: object
+      required: [model_version, serving_variant, inference_ms]
+      properties:
+        model_version:
+          type: string
+          description: Matches X-Model-Version response header
+        serving_variant:
+          type: string
+        inference_ms:
+          type: number
+          format: float
+        embedding_cache_hit:
+          type: boolean
+          description: Whether the user embedding was found in Redis
+
+    BatchRecommendRequest:
+      type: object
+      required: [requests]
+      properties:
+        requests:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecommendRequest"
+          minItems: 1
+          maxItems: 50
+
+    BatchRecommendResponse:
+      type: object
+      required: [results]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: "#/components/schemas/RecommendResponse"
+        batch_metadata:
+          type: object
+          properties:
+            total_inference_ms:
+              type: number
+              format: float
+            failed_user_ids:
+              type: array
+              items:
+                type: string
+
+    JobSubmitRequest:
+      type: object
+      required: [input_s3_uri, output_s3_uri]
+      properties:
+        input_s3_uri:
+          type: string
+          format: uri
+          description: S3 URI of a newline-delimited JSON file of RecommendRequest objects
+        output_s3_uri:
+          type: string
+          format: uri
+          description: S3 prefix where result files will be written
+        priority:
+          type: string
+          enum: [normal, high]
+          default: normal
+        notify_webhook:
+          type: string
+          format: uri
+          description: Optional webhook to call on job completion
+
+    JobSubmitResponse:
+      type: object
+      required: [job_id, status, created_at]
+      properties:
+        job_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [queued]
+        created_at:
+          type: string
+          format: date-time
+        estimated_completion_minutes:
+          type: integer
+
+    JobStatusResponse:
+      type: object
+      required: [job_id, status]
+      properties:
+        job_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [queued, running, succeeded, failed]
+        created_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+        output_s3_uri:
+          type: string
+          format: uri
+          description: Present only when status is succeeded
+        error_message:
+          type: string
+          description: Present only when status is failed
+        progress:
+          type: object
+          properties:
+            processed:
+              type: integer
+            total:
+              type: integer
+
+    ReadinessResponse:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready]
+        checks:
+          type: object
+          properties:
+            faiss_index_loaded:
+              type: boolean
+            model_weights_loaded:
+              type: boolean
+            redis_reachable:
+              type: boolean
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code
+            message:
+              type: string
+              description: Human-readable description
+            request_id:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+              description: Optional structured context
+
+  responses:
+    BadRequest:
+      description: Request validation failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: VALIDATION_ERROR
+              message: "num_results must be between 1 and 100"
+              request_id: "req_abc123"
+
+    UnprocessableEntity:
+      description: Request is syntactically valid but semantically unprocessable
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    PayloadTooLarge:
+      description: Batch exceeds maximum size of 50 users
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    TooManyRequests:
+      description: Rate limit exceeded
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+          description: Seconds until the client may retry
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    InternalError:
+      description: Unexpected internal error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: INTERNAL_ERROR
+              message: "An unexpected error occurred"
+              request_id: "req_abc123"
+
+    ServiceUnavailable:
+      description: Service is starting up or overloaded
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  examples:
+    RecommendRequestExample:
+      value:
+        user_id: "usr_7f3a9b2c"
+        context:
+          surface: "home_screen"
+          session_id: "sess_d4e5f6a7"
+          platform: "ios"
+          timestamp_utc: "2026-06-07T14:30:00Z"
+        num_results: 20
+        exclude_item_ids: ["item_001", "item_002"]
+
+    RecommendResponseExample:
+      value:
+        user_id: "usr_7f3a9b2c"
+        items:
+          - item_id: "item_882"
+            score: 0.94
+            rank: 1
+            reason_code: "personalized"
+          - item_id: "item_441"
+            score: 0.87
+            rank: 2
+            reason_code: "personalized"
+          - item_id: "item_023"
+            score: 0.61
+            rank: 3
+            reason_code: "trending"
+        metadata:
+          model_version: "v1.4.2-a1b2c3d4"
+          serving_variant: "champion"
+          inference_ms: 42.3
+          embedding_cache_hit: true

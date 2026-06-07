@@ -1,0 +1,142 @@
+registry:
+  backend: mlflow
+  tracking_uri: "http://mlflow.internal:5000"
+  artifact_store: "s3://ml-artifacts/recommendation-service"
+
+model_name: "retail-recommendation-two-tower"
+
+stages:
+  - name: Staging
+    description: "Passed offline evaluation gate; pending shadow deployment."
+    auto_transition: false
+    retention_count: 5
+
+  - name: Champion
+    description: "Passed all gates and human approval; currently serving production traffic."
+    auto_transition: false
+    retention_count: 2
+
+  - name: Archived
+    description: "Superseded or rejected. No traffic. Retained for audit."
+    auto_transition: false
+    retention_count: 20
+
+required_fields:
+  - name: model_version
+    type: string
+    description: "Semantic version string e.g. 1.4.2"
+    required: true
+
+  - name: git_sha
+    type: string
+    description: "Short SHA of the training code commit (8 chars)"
+    required: true
+
+  - name: training_dataset_uri
+    type: string
+    description: "S3 URI of the Parquet training snapshot used"
+    required: true
+
+  - name: training_date
+    type: string
+    description: "ISO 8601 date of the training run e.g. 2026-06-07"
+    required: true
+
+  - name: framework
+    type: string
+    description: "pytorch or onnx"
+    required: true
+
+  - name: python_version
+    type: string
+    description: "Python version used for training e.g. 3.11.9"
+    required: true
+
+  - name: ndcg_at_10
+    type: float
+    description: "NDCG@10 on held-out evaluation set"
+    required: true
+
+  - name: recall_at_50
+    type: float
+    description: "Recall@50 on held-out evaluation set"
+    required: true
+
+  - name: cold_start_coverage
+    type: float
+    description: "Fraction of catalog items present in ANN index (0.0–1.0)"
+    required: true
+
+  - name: faiss_index_uri
+    type: string
+    description: "S3 URI of the serialised FAISS index file"
+    required: true
+
+  - name: image_tag
+    type: string
+    description: "Docker image tag baked with this model e.g. v1.4.2-a1b2c3d4"
+    required: true
+
+  - name: approved_by
+    type: string
+    description: "GitHub username of the ML Lead who approved promotion to Champion"
+    required_for_stages:
+      - Champion
+
+  - name: approved_at
+    type: string
+    description: "ISO 8601 datetime of Champion approval"
+    required_for_stages:
+      - Champion
+
+  - name: shadow_p95_ms
+    type: float
+    description: "Measured p95 inference latency during shadow deployment (ms)"
+    required_for_stages:
+      - Champion
+
+  - name: shadow_error_rate
+    type: float
+    description: "Error rate observed during shadow deployment (0.0–1.0)"
+    required_for_stages:
+      - Champion
+
+  - name: ctr_delta_pct
+    type: float
+    description: "CTR lift vs Champion during shadow period (%)"
+    required_for_stages:
+      - Champion
+
+promotion_gates:
+  Staging:
+    - field: ndcg_at_10
+      operator: ">="
+      threshold_relative_to: current_champion
+      description: "Must not regress on NDCG@10"
+    - field: recall_at_50
+      operator: ">="
+      threshold: 0.35
+    - field: cold_start_coverage
+      operator: ">="
+      threshold: 0.95
+
+  Champion:
+    - field: shadow_p95_ms
+      operator: "<="
+      threshold: 100.0
+    - field: shadow_error_rate
+      operator: "<="
+      threshold: 0.001
+    - field: ctr_delta_pct
+      operator: ">="
+      threshold: 2.0
+    - type: human_approval
+      approvers:
+        - role: ml_lead
+        - role: senior_ml_engineer
+      quorum: 1
+
+image_tagging:
+  scheme: "v{model_version}-{git_sha}"
+  registry: "123456789012.dkr.ecr.us-east-1.amazonaws.com/recommendation-service"
+  example: "v1.4.2-a1b2c3d4"

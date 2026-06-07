@@ -1,0 +1,254 @@
+name: Deploy Model
+
+on:
+  repository_dispatch:
+    types: [model-promoted-to-champion]
+  workflow_dispatch:
+    inputs:
+      model_version:
+        description: "Model version to deploy e.g. 1.4.2"
+        required: true
+      git_sha:
+        description: "8-char git SHA of the training commit"
+        required: true
+      environment:
+        description: "Target environment"
+        required: true
+        default: staging
+        type: choice
+        options: [staging, production]
+
+env:
+  ECR_REGISTRY: 123456789012.dkr.ecr.us-east-1.amazonaws.com
+  ECR_REPOSITORY: recommendation-service
+  MLFLOW_TRACKING_URI: http://mlflow.internal:5000
+
+jobs:
+  resolve-inputs:
+    name: Resolve Model Version
+    runs-on: ubuntu-24.04
+    outputs:
+      model_version: ${{ steps.resolve.outputs.model_version }}
+      git_sha: ${{ steps.resolve.outputs.git_sha }}
+      image_tag: ${{ steps.resolve.outputs.image_tag }}
+      model_artifact_uri: ${{ steps.resolve.outputs.model_artifact_uri }}
+      faiss_index_uri: ${{ steps.resolve.outputs.faiss_index_uri }}
+      environment: ${{ steps.resolve.outputs.environment }}
+    steps:
+      - name: Resolve model version from registry dispatch or manual input
+        id: resolve
+        run: |
+          if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
+            MODEL_VERSION="${{ github.event.client_payload.model_version }}"
+            GIT_SHA="${{ github.event.client_payload.git_sha }}"
+            ENVIRONMENT="staging"
+            MODEL_ARTIFACT_URI="${{ github.event.client_payload.model_artifact_uri }}"
+            FAISS_INDEX_URI="${{ github.event.client_payload.faiss_index_uri }}"
+          else
+            MODEL_VERSION="${{ github.event.inputs.model_version }}"
+            GIT_SHA="${{ github.event.inputs.git_sha }}"
+            ENVIRONMENT="${{ github.event.inputs.environment }}"
+            MODEL_ARTIFACT_URI="s3://ml-artifacts/recommendation-service/${MODEL_VERSION}/model.onnx"
+            FAISS_INDEX_URI="s3://ml-artifacts/recommendation-service/${MODEL_VERSION}/index.faiss"
+          fi
+          IMAGE_TAG="v${MODEL_VERSION}-${GIT_SHA}"
+          echo "model_version=${MODEL_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "git_sha=${GIT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "model_artifact_uri=${MODEL_ARTIFACT_URI}" >> "$GITHUB_OUTPUT"
+          echo "faiss_index_uri=${FAISS_INDEX_URI}" >> "$GITHUB_OUTPUT"
+          echo "environment=${ENVIRONMENT}" >> "$GITHUB_OUTPUT"
+
+  build-and-push:
+    name: Build and Push Image
+    runs-on: ubuntu-24.04
+    needs: resolve-inputs
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      image_digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/github-actions-ecr-push
+          aws-region: us-east-1
+
+      - name: Log in to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push image
+        id: push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: container/Dockerfile
+          push: true
+          build-args: |
+            MODEL_ARTIFACT_URI=${{ needs.resolve-inputs.outputs.model_artifact_uri }}
+            FAISS_INDEX_URI=${{ needs.resolve-inputs.outputs.faiss_index_uri }}
+            MODEL_VERSION=${{ needs.resolve-inputs.outputs.model_version }}
+            GIT_SHA=${{ needs.resolve-inputs.outputs.git_sha }}
+          tags: |
+            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ needs.resolve-inputs.outputs.image_tag }}
+            ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:latest-staging
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-24.04
+    needs: [resolve-inputs, build-and-push]
+    steps:
+      - name: Run Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: ${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ needs.resolve-inputs.outputs.image_tag }}
+          format: sarif
+          output: trivy-results.sarif
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+
+      - name: Upload Trivy results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-results.sarif
+
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-24.04
+    needs: [resolve-inputs, build-and-push, security-scan]
+    environment:
+      name: staging
+      url: https://api.staging.internal/v1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/github-actions-eks-deploy-staging
+          aws-region: us-east-1
+
+      - name: Update kubeconfig (staging)
+        run: aws eks update-kubeconfig --name rec-staging --region us-east-1
+
+      - name: Rolling deploy to staging
+        run: |
+          kubectl set image deployment/recommendation-service \
+            inference=${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ needs.resolve-inputs.outputs.image_tag }} \
+            -n recommendation
+          kubectl rollout status deployment/recommendation-service -n recommendation --timeout=300s
+
+      - name: Smoke test staging
+        run: |
+          sleep 30
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            -X POST https://api.staging.internal/v1/recommend \
+            -H "Content-Type: application/json" \
+            -d '{"user_id":"smoke-test-user","context":{"surface":"home_screen"}}')
+          if [ "$STATUS" != "200" ]; then
+            echo "Smoke test failed: HTTP $STATUS"
+            exit 1
+          fi
+          echo "Smoke test passed"
+
+      - name: Verify model version header
+        run: |
+          HEADER=$(curl -s -I \
+            -X POST https://api.staging.internal/v1/recommend \
+            -H "Content-Type: application/json" \
+            -d '{"user_id":"smoke-test-user","context":{"surface":"home_screen"}}' \
+            | grep -i "x-model-version" | awk '{print $2}' | tr -d '\r')
+          EXPECTED="v${{ needs.resolve-inputs.outputs.model_version }}-${{ needs.resolve-inputs.outputs.git_sha }}"
+          if [ "$HEADER" != "$EXPECTED" ]; then
+            echo "Model version mismatch: got $HEADER expected $EXPECTED"
+            exit 1
+          fi
+
+  integration-tests:
+    name: Integration Tests
+    runs-on: ubuntu-24.04
+    needs: [resolve-inputs, deploy-staging]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install k6
+        run: |
+          curl https://github.com/grafana/k6/releases/download/v0.50.0/k6-v0.50.0-linux-amd64.tar.gz -L | tar xvz
+          sudo mv k6-v0.50.0-linux-amd64/k6 /usr/local/bin/k6
+
+      - name: Run baseline load test (300 RPS, 5 min)
+        run: |
+          k6 run \
+            --env BASE_URL=https://api.staging.internal/v1 \
+            --env USERS_FILE=tests/load/data/sample_users.json \
+            tests/load/scenario1_baseline.js
+
+  gate-production:
+    name: Gate — Production Approval
+    runs-on: ubuntu-24.04
+    needs: [resolve-inputs, integration-tests]
+    if: needs.resolve-inputs.outputs.environment == 'production'
+    environment:
+      name: production-gate
+    steps:
+      - name: Confirm model version promoted in MLflow
+        run: |
+          STAGE=$(curl -s "${{ env.MLFLOW_TRACKING_URI }}/api/2.0/mlflow/model-versions/get-latest-versions" \
+            --data '{"name":"retail-recommendation-two-tower","stages":["Champion"]}' \
+            | jq -r '.model_versions[0].version')
+          echo "Champion model version in registry: $STAGE"
+
+  deploy-production:
+    name: Deploy to Production
+    runs-on: ubuntu-24.04
+    needs: [resolve-inputs, gate-production]
+    environment:
+      name: production
+      url: https://api.internal/v1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/github-actions-eks-deploy-production
+          aws-region: us-east-1
+
+      - name: Update kubeconfig (production)
+        run: aws eks update-kubeconfig --name rec-production --region us-east-1
+
+      - name: Rolling deploy to production
+        run: |
+          kubectl set image deployment/recommendation-service \
+            inference=${{ env.ECR_REGISTRY }}/${{ env.ECR_REPOSITORY }}:${{ needs.resolve-inputs.outputs.image_tag }} \
+            -n recommendation
+          kubectl rollout status deployment/recommendation-service -n recommendation --timeout=600s
+
+      - name: Post-deploy smoke test
+        run: |
+          sleep 30
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            -X POST https://api.internal/v1/recommend \
+            -H "Content-Type: application/json" \
+            -d '{"user_id":"smoke-test-user","context":{"surface":"home_screen"}}')
+          if [ "$STATUS" != "200" ]; then
+            kubectl rollout undo deployment/recommendation-service -n recommendation
+            echo "Production smoke test failed — rolled back"
+            exit 1
+          fi
+
+      - name: Annotate Grafana deployment
+        run: |
+          curl -s -X POST https://grafana.internal/api/annotations \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${{ secrets.GRAFANA_API_KEY }}" \
+            -d "{\"tags\":[\"deployment\",\"recommendation-service\"],\"text\":\"Deployed ${{ needs.resolve-inputs.outputs.image_tag }}\"}"

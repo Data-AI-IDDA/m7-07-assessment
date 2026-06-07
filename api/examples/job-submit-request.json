@@ -1,0 +1,6 @@
+{
+  "input_s3_uri": "s3://rec-jobs/input/2026-06-07/users.jsonl",
+  "output_s3_uri": "s3://rec-jobs/output/2026-06-07/",
+  "priority": "normal",
+  "notify_webhook": "https://hooks.internal/job-complete"
+}
