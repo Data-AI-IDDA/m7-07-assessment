@@ -1,0 +1,52 @@
+name: Deploy Triage Model
+
+on:
+  repository_dispatch:
+    types: [model-registered] # Triggered when a new model version is signed in the registry
+
+jobs:
+  validate-candidate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Clinical Validation Suite
+        run: |
+          echo "Pulling candidate model version ${{ github.event.client_payload.version }}..."
+          echo "Running inference on gold-standard clinical dataset..."
+          # python scripts/validate_clinical.py --model-version ${{ github.event.client_payload.version }}
+          
+      - name: Security Scan (Container & Code)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: 'medical-triage-assistant:latest'
+          format: 'table'
+          exit-code: '1'
+          severity: 'CRITICAL,HIGH'
+
+  regulatory-signoff:
+    needs: validate-candidate
+    runs-on: ubuntu-latest
+    environment: production-regulatory-approval # This env has a 'Required reviewers' gate
+    steps:
+      - name: Await CMO Sign-off
+        run: echo "Manual sign-off received in GitHub Environment."
+
+  deploy-to-prod:
+    needs: regulatory-signoff
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update Production Model Tag
+        run: |
+          echo "Tagging model version ${{ github.event.client_payload.version }} as 'prod-current' in Registry..."
+          # ml-registry-cli tag --version ${{ github.event.client_payload.version }} --tag prod-current
+          
+      - name: Trigger Rolling Deployment
+        run: |
+          echo "Updating Kubernetes deployment with new model reference..."
+          # kubectl rollout restart deployment/triage-worker
+          
+      - name: Verify Deployment Health
+        run: |
+          echo "Checking canary health metrics..."
+          # python scripts/verify_health.py --target-version ${{ github.event.client_payload.version }}

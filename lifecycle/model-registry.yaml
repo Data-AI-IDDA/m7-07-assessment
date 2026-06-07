@@ -1,0 +1,43 @@
+# Model Registry Schema Specification
+model_name: x-ray-triage-cnn
+description: ResNet-50 based model for urgent chest X-ray findings triage.
+owner_team: medical-ai-engineering
+
+versioning:
+  scheme: semantic-versioning
+  current_prod: 2.4.1
+  previous_stable: 2.3.0
+
+metadata_fields:
+  - name: training_dataset_id
+    type: string
+    description: Unique hash of the clinical dataset used for training.
+  - name: model_binary_hash
+    type: string
+    description: SHA-256 for integrity verification in regulated environments.
+  - name: framework_version
+    type: string
+    default: "pytorch-2.1.0"
+
+gates:
+  performance:
+    metric: auc_roc
+    threshold: 0.92
+    mandatory: true
+  regulatory:
+    type: manual_signoff
+    required_role: regulatory-lead
+    fields:
+      - approver_id
+      - approval_timestamp
+      - clinical_notes_link
+
+storage:
+  provider: s3
+  bucket: medical-models-registry-prod
+  path_template: "models/{{model_name}}/{{version}}/"
+
+lineage:
+  tracking: ml-flow-compatible
+  include_git_sha: true
+  include_docker_tag: true

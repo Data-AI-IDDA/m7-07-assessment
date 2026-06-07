@@ -1,0 +1,142 @@
+openapi: 3.1.0
+info:
+  title: Medical-Imaging Triage Assistant API
+  version: 1.0.0
+  description: API for submitting chest X-ray studies for urgent findings triage.
+
+servers:
+  - url: https://api.medical-triage.cloud/v1
+    description: Production Environment
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-KEY
+
+  schemas:
+    TriageRequest:
+      type: object
+      required:
+        - study_instance_uid
+        - dicom_s3_uri
+      properties:
+        study_instance_uid:
+          type: string
+          format: uuid
+          example: "1.2.840.113619.2.55.3.2832967719.516.123"
+        dicom_s3_uri:
+          type: string
+          format: uri
+          example: "s3://medical-studies-bucket/incoming/study_123.zip"
+        priority_hint:
+          type: string
+          enum: [routine, urgent, emergency]
+          default: routine
+
+    TriageResponse:
+      type: object
+      properties:
+        job_id:
+          type: string
+          format: uuid
+          example: "550e8400-e29b-41d4-a716-446655440000"
+        status:
+          type: string
+          enum: [accepted, processing, completed, failed]
+        submitted_at:
+          type: string
+          format: date-time
+
+    TriageResult:
+      type: object
+      properties:
+        job_id:
+          type: string
+        urgency_score:
+          type: number
+          format: float
+          minimum: 0
+          maximum: 1
+          description: "0.0: Routine, 1.0: Immediate Emergency"
+        findings:
+          type: array
+          items:
+            type: string
+          example: ["Pneumothorax detected", "Pleural effusion"]
+        model_metadata:
+          type: object
+          properties:
+            version:
+              type: string
+            processed_at:
+              type: string
+              format: date-time
+
+  headers:
+    X-Model-Version:
+      description: The specific version of the model that produced the inference.
+      schema:
+        type: string
+    X-Correlation-ID:
+      description: Unique trace ID for the request.
+      schema:
+        type: string
+
+paths:
+  /triage:
+    post:
+      summary: Submit a study for triage (Async)
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TriageRequest'
+      responses:
+        '202':
+          description: Study accepted for processing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TriageResponse'
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/X-Correlation-ID'
+
+  /triage/{job_id}:
+    get:
+      summary: Retrieve triage result
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Triage result found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TriageResult'
+          headers:
+            X-Model-Version:
+              $ref: '#/components/headers/X-Model-Version'
+        '202':
+          description: Processing still in progress
+        '404':
+          description: Job ID not found
+
+parameters:
+  CorrelationId:
+    name: X-Correlation-ID
+    in: header
+    required: false
+    schema:
+      type: string
