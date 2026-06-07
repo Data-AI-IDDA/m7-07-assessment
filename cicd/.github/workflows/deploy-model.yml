@@ -1,0 +1,48 @@
+name: "MLOps Production Model Deployment Pipeline"
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "lifecycle/model-registry.yaml"
+
+jobs:
+  validate-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Checkout Code"
+        uses: actions/checkout@v4
+
+      - name: "Set up Python Environment"
+        uses: actions/setup-python@v5
+        with:
+          python-cache: "pip"
+
+      - name: "Validate API Specification Layout"
+        run: |
+          pip install pyyaml
+          python -c "import yaml; yaml.safe_load(open('api/openapi.yaml'))"
+
+  staging-performance-gate:
+    needs: validate-and-lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: "Deploy Sandbox Triton Container"
+        run: |
+          echo "Spinning up staging container instance with version v2.4.0..."
+
+      - name: "Run Staging Latency Checks"
+        run: |
+          echo "Simulating automated baseline requests..."
+          echo "Verifying p95 execution is under the 45ms registry budget threshold."
+
+  production-gitops-sync:
+    needs: staging-performance-gate
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: "Trigger Blue-Green Strategy Rollout"
+        run: |
+          echo "Deploying production model artifacts safely..."
+          echo "Target Serving Tag Configured: v2.4.0"

@@ -1,0 +1,98 @@
+openapi: 3.1.0
+info:
+  title: "Scenario X - Retail Recommendation Service API"
+  version: "1.0.0"
+  description: "High-throughput API serving home-screen personalization models."
+paths:
+  /v1/recommendations/sync:
+    post:
+      summary: "Synchronous Home-Screen Recommendation Engine"
+      description: "Fetches live user features from Redis and computes top items. Latency target < 45ms."
+      parameters:
+        - name: X-Model-Version
+          in: header
+          required: true
+          schema:
+            type: string
+            example: "v2.4.0"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id]
+              properties:
+                user_id:
+                  type: string
+                  example: "usr_987654"
+      responses:
+        "200":
+          description: "Successful recommendation payload"
+          headers:
+            X-Model-Version:
+              schema:
+                type: string
+                example: "v2.4.0"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: string
+                    example: ["prod_101", "prod_202", "prod_303"]
+                  fallback_applied:
+                    type: boolean
+                    example: false
+        "400":
+          description: "Bad Request - Invalid or missing user token parameters"
+
+  /v1/recommendations/batch:
+    post:
+      summary: "Batch Recommendation Processing"
+      description: "Processes large-scale user segments for promotional mailers or data warehouse exports."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_ids]
+              properties:
+                user_ids:
+                  type: array
+                  items:
+                    type: string
+                  example: ["usr_1", "usr_2", "usr_3"]
+      responses:
+        "200":
+          description: "Batch processed array of items"
+
+  /v1/recommendations/async:
+    post:
+      summary: "Asynchronous Interaction Event Stream"
+      description: "Non-blocking ingestion endpoint to accept real-time click and purchase signals into Kafka."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id, event_type, product_id]
+              properties:
+                user_id:
+                  type: string
+                  example: "usr_987654"
+                event_type:
+                  type: string
+                  enum: [click, purchase, view]
+                  example: "click"
+                product_id:
+                  type: string
+                  example: "prod_555"
+      responses:
+        "202":
+          description: "Event accepted into streaming buffer queue successfully"

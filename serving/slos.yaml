@@ -1,0 +1,15 @@
+service: "retail-recommendations"
+environment: "production"
+
+slo_targets:
+  - name: "inference-availability"
+    metric: "percentage_of_successful_responses"
+    window: "30_days"
+    target_objective: 0.995
+    description: "The percentage of HTTP 200/202 responses out of all requests over a moving 30-day window."
+
+  - name: "p95-latency-boundary"
+    metric: "p95_response_time_ms"
+    window: "5_minutes"
+    target_objective: 50
+    description: "Model serving framework execution must remain below 50 ms for 95% of incoming traffic to fit inside the end-to-end 120 ms app budget."
