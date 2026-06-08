@@ -1,0 +1,22 @@
+apiVersion: ServiceLevelObjective/v1alpha1
+service: "recommendation-service"
+metadata:
+  environment: "production"
+  tier: "tier-1"
+
+slis:
+  availability:
+    error_rate_metric: "sum(rate(http_requests_total{status=~'5..'}[5m])) / sum(rate(http_requests_total[5m]))"
+  latency:
+    p95_latency_metric: "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le))"
+
+slos:
+  - name: "Inference Availability SLO"
+    indicator: "availability"
+    objective: 99.9% # 30 gündə maksimum 43.2 dəqiqə downtime icazəsi var.
+    time_window: "30d"
+    
+  - name: "Inference p95 Latency SLO"
+    indicator: "latency"
+    objective: "< 0.120s" # 120 ms
+    time_window: "5m"
