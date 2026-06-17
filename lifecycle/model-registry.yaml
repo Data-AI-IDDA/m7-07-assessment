@@ -1,0 +1,24 @@
+registry_spec:
+  name: "chest-xray-triage-model"
+  description: "Computer vision model for detecting urgent abnormalities in chest DICOM slices."
+  storage: "s3://medical-mlops-registry/models/"
+  
+  stages:
+    - name: Development
+      permissions: "data-science-team"
+    - name: Staging
+      permissions: "mlops-team"
+      gates:
+        - metrics_check: "recall > 0.95 on hidden test set"
+        - security_scan: "passed"
+    - name: Production
+      permissions: "compliance-officer"
+      gates:
+        - sign_off_required: true
+        - approvers: ["dr-smith-chief-radiology", "compliance-lead"]
+        
+  metadata_lineage:
+    required_fields:
+      - training_dataset_hash
+      - git_commit_sha
+      - model_framework_version

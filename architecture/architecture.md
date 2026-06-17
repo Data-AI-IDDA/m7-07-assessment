@@ -1,33 +1,20 @@
-{
- "cells": [
-  {
-   "cell_type": "code",
-   "execution_count": null,
-   "id": "65a677f7-35ea-47cd-a30a-bf0cbb247bff",
-   "metadata": {},
-   "outputs": [],
-   "source": []
-  }
- ],
- "metadata": {
-  "kernelspec": {
-   "display_name": "Python 3 (ipykernel)",
-   "language": "python",
-   "name": "python3"
-  },
-  "language_info": {
-   "codemirror_mode": {
-    "name": "ipython",
-    "version": 3
-   },
-   "file_extension": ".py",
-   "mimetype": "text/x-python",
-   "name": "python",
-   "nbconvert_exporter": "python",
-   "pygments_lexer": "ipython3",
-   "version": "3.13.9"
-  }
- },
- "nbformat": 4,
- "nbformat_minor": 5
-}
+graph TD
+
+&#x20;   Client\[Radiology App] -->|1. Request Upload URL| API\[API Gateway]
+
+&#x20;   API -->|2. Return Presigned URL| Client
+
+&#x20;   Client -->|3. Upload 80MB DICOM| S3\[Secure Object Store]
+
+&#x20;   Client -->|4. Submit S3 URI| API
+
+&#x20;   API -->|5. Enqueue Task| Queue\[Redis Task Queue]
+
+&#x20;   Queue -->|6. Process| Worker\[Inference Service / Model]
+
+&#x20;   Worker -->|7. Fetch Image| S3
+
+&#x20;   Worker -->|8. Store Result| DB\[(Audit DB)]
+
+&#x20;   Client -->|9. Poll Status/Result| API
+

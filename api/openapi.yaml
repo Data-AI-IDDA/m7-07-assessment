@@ -1,0 +1,175 @@
+openapi: 3.1.0
+info:
+  title: Medical Imaging Triage API
+  version: 1.0.0
+servers:
+  - url: https://api.hospital.internal/v1/triage
+paths:
+  /predict/sync:
+    post:
+      summary: Get immediate urgency score (Sync)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PredictionRequest'
+      responses:
+        '200':
+          description: Successful prediction
+          headers:
+            X-Model-Version:
+              schema:
+                type: string
+              description: Semantic version of the model used
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncPredictionResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /predict/batch:
+    post:
+      summary: Submit multiple studies for batch scoring
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [studies]
+              properties:
+                studies:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/PredictionRequest'
+      responses:
+        '200':
+          description: Batch processing complete
+          headers:
+            X-Model-Version:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SyncPredictionResponse'
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /predict/async:
+    post:
+      summary: Submit a study for asynchronous triage processing
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PredictionRequest'
+      responses:
+        '202':
+          description: Request accepted into processing queue
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task_id:
+                    type: string
+                  status:
+                    type: string
+                    example: "QUEUED"
+        '400':
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /tasks/{task_id}:
+    get:
+      summary: Poll status and retrieve result of an async inference task
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Task processing state evaluated
+          headers:
+            X-Model-Version:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task_id:
+                    type: string
+                  status:
+                    type: string
+                    enum: [QUEUED, PROCESSING, SUCCESS, FAILED]
+                  result:
+                    $ref: '#/components/schemas/SyncPredictionResponse'
+        '404':
+          description: Task ID not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+    PredictionRequest:
+      type: object
+      required: [study_id, s3_uri]
+      properties:
+        study_id:
+          type: string
+          example: "ST-99281-DX"
+        s3_uri:
+          type: string
+          example: "s3://hospital-secure-dicom/incoming/ST-99281-DX.dcm"
+          
+    SyncPredictionResponse:
+      type: object
+      required: [urgency_score, audit_id]
+      properties:
+        urgency_score:
+          type: number
+          example: 0.87
+        audit_id:
+          type: string
+          example: "aud_f83j29xna"
+
+    ErrorResponse:
+      type: object
+      required: [code, message, timestamp]
+      properties:
+        code:
+          type: string
+          example: "INVALID_PAYLOAD"
+        message:
+          type: string
+          example: "The provided S3 URI is unreachable or incorrectly formatted."
+        timestamp:
+          type: string
+          format: date-time
+          example: "2026-06-17T12:00:00Z"
