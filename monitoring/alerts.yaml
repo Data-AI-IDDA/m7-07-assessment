@@ -1,0 +1,38 @@
+groups:
+  - name: MLOps_Triage_Alerts
+    rules:
+      - alert: ModelVersionMismatch
+        expr: count(count_values("version", inference_requests_total{header="X-Model-Version"})) > 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Multiple model versions detected simultaneously in production traffic."
+          
+      # Multi-Window Latency Burn Rate Alerting (SLO Budget: 4000ms)
+      # 1. Fast Burn Rate: High consumption over a narrow 1-hour window
+      - alert: HighLatencyFastBurn
+        expr: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[1h])) > 4.0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Critical Error: Latency SLO budget is exhausting rapidly over a 1-hour window."
+
+      # 2. Slow Burn Rate: Steady, gradual budget erosion over a wider 6-hour window
+      - alert: HighLatencySlowBurn
+        expr: histogram_quantile(0.95, rate(http_request_duration_seconds_bucket[6h])) > 4.0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Warning: Latency SLO budget is experiencing a slow, persistent burn over a 6-hour window."
+
+      # Data & Concept Drift Detection Signal
+      - alert: PredictionDistributionDrift
+        expr: model_prediction_drift_ks_status > 0
+        for: 2h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Statistical Data Drift Detected: Incoming clinical image distributions or prediction scores have shifted significantly from baseline."

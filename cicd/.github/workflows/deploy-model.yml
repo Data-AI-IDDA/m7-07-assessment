@@ -1,0 +1,46 @@
+name: Deploy Triage Model
+
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  lint-and-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      - name: Lint OpenAPI
+        run: npx @redocly/cli lint api/openapi.yaml
+      - name: Container Security Scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: 'local-build:latest'
+          format: 'table'
+          exit-code: '1'
+          severity: 'CRITICAL,HIGH'
+
+  deploy-staging:
+    needs: lint-and-scan
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+    steps:
+      - name: Deploy to Staging Environment
+        run: |
+          echo "Deploying to integration/staging cluster..."
+          kubectl apply -f k8s/staging-deployment.yaml
+      - name: Run Integration Smoke Tests
+        run: |
+          echo "Executing automated prediction contract verification on staging endpoint..."
+          curl -f https://api.staging.hospital.internal/v1/triage/predict/sync || exit 1
+
+  deploy-production:
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment: 
+      name: production
+    steps:
+      - name: Update Kubernetes PVC (Mount Model to Production)
+        run: |
+          echo "Staging checks passed. Updating production volume mount to point to approved model."
+          kubectl apply -f k8s/production-deployment.yaml

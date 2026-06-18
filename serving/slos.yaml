@@ -1,0 +1,13 @@
+slos:
+  - name: triage-latency-p95
+    description: 95% of requests must be scored in under 4 seconds.
+    objective: 99.0
+    indicator:
+      type: latency
+      threshold_ms: 4000
+  - name: triage-availability
+    description: System must successfully accept and route requests.
+    objective: 99.9
+    indicator:
+      type: error_rate
+      success_codes: [200, 202]
