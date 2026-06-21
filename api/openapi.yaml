@@ -1,0 +1,458 @@
+openapi: "3.1.0"
+
+info:
+  title: Medical Imaging Triage API
+  version: "1.0.0"
+  description: |
+    Urgency scoring for chest X-ray DICOM studies.
+    Every response includes `X-Model-Version` and `X-Request-Id` headers for auditability.
+    All data is processed and stored within eu-west-1.
+
+servers:
+  - url: https://triage-api.internal.example.com/v1
+    description: Production (eu-west-1)
+  - url: https://triage-api-staging.internal.example.com/v1
+    description: Staging
+
+security:
+  - BearerAuth: []
+
+paths:
+
+  # ── Synchronous endpoint ───────────────────────────────────────
+  /studies/sync:
+    post:
+      operationId: scoreStudySync
+      summary: Score a single study (blocking)
+      description: |
+        Upload a DICOM study and receive an urgency score synchronously.
+        p95 latency budget: 4 000 ms. Use this endpoint for RIS integrations
+        that require an immediate response.
+      tags: [Inference]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [study_uid, dicom_files]
+              properties:
+                study_uid:
+                  type: string
+                  description: Unique identifier for the study (from DICOM tag 0020,000D)
+                  example: "1.2.840.10008.5.1.4.1.1.2.123456"
+                dicom_files:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+                  description: One or more DICOM slice files. Total upload max 80 MB.
+                requesting_user_id:
+                  type: string
+                  description: ID of the radiologist or system making the request (for audit log)
+                  example: "user-radiologist-042"
+      responses:
+        "200":
+          description: Urgency score produced successfully
+          headers:
+            X-Model-Version:
+              $ref: "#/components/headers/X-Model-Version"
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScoreResult"
+              example:
+                study_uid: "1.2.840.10008.5.1.4.1.1.2.123456"
+                urgency_score: 0.91
+                urgency_label: "CRITICAL"
+                confidence_low: 0.87
+                confidence_high: 0.94
+                model_version: "3.2.1"
+                scored_at: "2026-06-07T14:32:01Z"
+                audit_id: "aud-7f3a2b1c"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+  # ── Async endpoint ─────────────────────────────────────────────
+  /studies/async:
+    post:
+      operationId: scoreStudyAsync
+      summary: Score a single study (non-blocking, webhook callback)
+      description: |
+        Upload a study and receive a job ID immediately (202 Accepted).
+        The service calls your webhook URL when scoring is complete.
+        Use this endpoint for clients that cannot hold a long HTTP connection.
+      tags: [Inference]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [study_uid, dicom_files, callback_url]
+              properties:
+                study_uid:
+                  type: string
+                  example: "1.2.840.10008.5.1.4.1.1.2.654321"
+                dicom_files:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+                callback_url:
+                  type: string
+                  format: uri
+                  description: URL the service will POST the ScoreResult to when ready
+                  example: "https://ris.hospital.example.com/webhooks/triage"
+                requesting_user_id:
+                  type: string
+                  example: "user-radiologist-007"
+      responses:
+        "202":
+          description: Job accepted; result will be delivered to callback_url
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AsyncJobAccepted"
+              example:
+                job_id: "job-9c4d1e2f"
+                status: "queued"
+                estimated_completion_seconds: 10
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /studies/async/{job_id}:
+    get:
+      operationId: getAsyncJobStatus
+      summary: Poll async job status
+      tags: [Inference]
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+          example: "job-9c4d1e2f"
+      responses:
+        "200":
+          description: Job status (may be queued, processing, or complete)
+          headers:
+            X-Model-Version:
+              $ref: "#/components/headers/X-Model-Version"
+            X-Request-Id:
+              $ref: "#/components/headers/X-Request-Id"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AsyncJobStatus"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  # ── Batch endpoint ─────────────────────────────────────────────
+  /studies/batch:
+    post:
+      operationId: scoreStudyBatch
+      summary: Score multiple studies (async batch job)
+      description: |
+        Submit a list of study UIDs already uploaded to the input bucket.
+        Returns a batch job ID. Results are written to the output bucket
+        and delivered via webhook when all studies are scored.
+      tags: [Inference]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchRequest"
+            example:
+              study_uids:
+                - "1.2.840.10008.5.1.4.1.1.2.111"
+                - "1.2.840.10008.5.1.4.1.1.2.222"
+                - "1.2.840.10008.5.1.4.1.1.2.333"
+              callback_url: "https://ris.hospital.example.com/webhooks/batch-triage"
+              requesting_user_id: "system-overnight-job"
+      responses:
+        "202":
+          description: Batch job accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchJobAccepted"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  # ── Health ─────────────────────────────────────────────────────
+  /healthz:
+    get:
+      operationId: healthCheck
+      summary: Liveness probe
+      description: Returns 200 if the service is running. Does not check model or downstream dependencies.
+      tags: [Operations]
+      security: []
+      responses:
+        "200":
+          description: Service is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "ok"
+
+  /readyz:
+    get:
+      operationId: readinessCheck
+      summary: Readiness probe
+      description: Returns 200 only when the model is loaded and the service can handle requests.
+      tags: [Operations]
+      security: []
+      responses:
+        "200":
+          description: Service is ready
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: "ready"
+                  model_version:
+                    type: string
+                    example: "3.2.1"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+# ── Shared components ──────────────────────────────────────────
+components:
+
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  headers:
+    X-Model-Version:
+      description: Version of the model that produced this response (matches registry)
+      schema:
+        type: string
+        example: "3.2.1"
+    X-Request-Id:
+      description: Unique request identifier for tracing and audit correlation
+      schema:
+        type: string
+        format: uuid
+        example: "550e8400-e29b-41d4-a716-446655440000"
+
+  schemas:
+    ScoreResult:
+      type: object
+      required: [study_uid, urgency_score, urgency_label, model_version, scored_at, audit_id]
+      properties:
+        study_uid:
+          type: string
+        urgency_score:
+          type: number
+          format: float
+          minimum: 0.0
+          maximum: 1.0
+          description: "0.0 = no urgency, 1.0 = maximum urgency"
+        urgency_label:
+          type: string
+          enum: [ROUTINE, URGENT, CRITICAL]
+          description: "ROUTINE < 0.60, URGENT 0.60–0.84, CRITICAL >= 0.85"
+        confidence_low:
+          type: number
+          format: float
+          description: Lower bound of 90% confidence interval
+        confidence_high:
+          type: number
+          format: float
+          description: Upper bound of 90% confidence interval
+        model_version:
+          type: string
+          description: Model version that produced this score (same as X-Model-Version header)
+        scored_at:
+          type: string
+          format: date-time
+        audit_id:
+          type: string
+          description: ID of the immutable audit record written to S3
+
+    AsyncJobAccepted:
+      type: object
+      required: [job_id, status]
+      properties:
+        job_id:
+          type: string
+        status:
+          type: string
+          enum: [queued, processing, complete, failed]
+        estimated_completion_seconds:
+          type: integer
+
+    AsyncJobStatus:
+      type: object
+      required: [job_id, status]
+      properties:
+        job_id:
+          type: string
+        status:
+          type: string
+          enum: [queued, processing, complete, failed]
+        result:
+          $ref: "#/components/schemas/ScoreResult"
+          description: Present only when status is complete
+        error:
+          $ref: "#/components/schemas/ErrorDetail"
+          description: Present only when status is failed
+
+    BatchRequest:
+      type: object
+      required: [study_uids]
+      properties:
+        study_uids:
+          type: array
+          items:
+            type: string
+          minItems: 1
+          maxItems: 500
+        callback_url:
+          type: string
+          format: uri
+        requesting_user_id:
+          type: string
+
+    BatchJobAccepted:
+      type: object
+      required: [batch_job_id, study_count, status]
+      properties:
+        batch_job_id:
+          type: string
+        study_count:
+          type: integer
+        status:
+          type: string
+          enum: [queued]
+
+    ErrorDetail:
+      type: object
+      required: [error_code, message]
+      properties:
+        error_code:
+          type: string
+          description: Machine-readable error code
+          example: "DICOM_CONFORMANCE_FAILURE"
+        message:
+          type: string
+          description: Human-readable description
+          example: "One or more DICOM files failed conformance validation."
+        request_id:
+          type: string
+          description: Correlates to X-Request-Id header for tracing
+        details:
+          type: object
+          description: Additional structured context (field errors, validation failures)
+
+  responses:
+    BadRequest:
+      description: Request is malformed or missing required fields
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorDetail"
+          example:
+            error_code: "MISSING_FIELD"
+            message: "study_uid is required."
+            request_id: "550e8400-e29b-41d4-a716-446655440000"
+
+    PayloadTooLarge:
+      description: Total DICOM upload exceeds 80 MB limit
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorDetail"
+          example:
+            error_code: "PAYLOAD_TOO_LARGE"
+            message: "Total upload size exceeds the 80 MB limit."
+
+    UnprocessableEntity:
+      description: Files are valid multipart but DICOM conformance check failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorDetail"
+          example:
+            error_code: "DICOM_CONFORMANCE_FAILURE"
+            message: "Slice 3 failed pixel value range check."
+
+    TooManyRequests:
+      description: Rate limit exceeded (120 req/min per client)
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+          description: Seconds until the rate limit window resets
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorDetail"
+          example:
+            error_code: "RATE_LIMIT_EXCEEDED"
+            message: "Rate limit of 120 requests/minute exceeded. Retry after 23 seconds."
+
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorDetail"
+
+    InternalError:
+      description: Unexpected server error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorDetail"
+          example:
+            error_code: "INTERNAL_ERROR"
+            message: "An unexpected error occurred. The request ID has been logged."
+            request_id: "550e8400-e29b-41d4-a716-446655440000"
+
+    ServiceUnavailable:
+      description: Service is starting up or model is not yet loaded
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorDetail"
+          example:
+            error_code: "SERVICE_UNAVAILABLE"
+            message: "Model is loading. Retry in 30 seconds."

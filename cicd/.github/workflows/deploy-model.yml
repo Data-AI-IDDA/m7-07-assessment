@@ -1,0 +1,254 @@
+name: Deploy Model to Production
+
+# Triggered when the model registry promotes a version to 'production'.
+# Also triggered manually for emergency deploys.
+on:
+  workflow_dispatch:
+    inputs:
+      model_version:
+        description: "Model version to deploy (e.g. 3.2.1)"
+        required: true
+      serving_image_tag:
+        description: "Serving container image tag (e.g. serving:1.4.2)"
+        required: true
+      environment:
+        description: "Target environment"
+        required: true
+        default: "staging"
+        type: choice
+        options: [staging, production]
+
+env:
+  AWS_REGION: eu-west-1
+  ECR_REGISTRY: 123456789.dkr.ecr.eu-west-1.amazonaws.com
+  IMAGE_NAME: triage-serving
+  K8S_NAMESPACE: triage
+
+jobs:
+
+  # ── 1. Lint and security scan ──────────────────────────────────
+  lint-and-scan:
+    name: Lint & Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint OpenAPI spec
+        run: |
+          npx @redocly/cli lint api/openapi.yaml --format=github-actions
+
+      - name: Lint Dockerfile
+        run: |
+          docker run --rm -i hadolint/hadolint < container/Dockerfile
+
+      - name: Scan container image with Trivy
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: "${{ env.ECR_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.event.inputs.serving_image_tag }}"
+          format: "sarif"
+          output: "trivy-results.sarif"
+          severity: "CRITICAL,HIGH"
+          exit-code: "1"
+
+      - name: Upload Trivy results to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: "trivy-results.sarif"
+
+  # ── 2. Integration tests (staging always) ─────────────────────
+  integration-tests:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    needs: lint-and-scan
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_STAGING }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy to staging
+        run: |
+          kubectl set image deployment/triage-inference \
+            inference=${{ env.ECR_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.event.inputs.serving_image_tag }} \
+            --namespace=${{ env.K8S_NAMESPACE }} \
+            --context=staging
+
+          # Set model version in staging deployment
+          kubectl set env deployment/triage-inference \
+            MODEL_VERSION=${{ github.event.inputs.model_version }} \
+            MODEL_ARTIFACT_URI=s3://mlops-models-eu-west-1/triage-v${{ github.event.inputs.model_version }}/model.onnx \
+            --namespace=${{ env.K8S_NAMESPACE }} \
+            --context=staging
+
+      - name: Wait for staging rollout
+        run: |
+          kubectl rollout status deployment/triage-inference \
+            --namespace=${{ env.K8S_NAMESPACE }} \
+            --context=staging \
+            --timeout=120s
+
+      - name: Run integration test suite
+        env:
+          TEST_TOKEN: ${{ secrets.STAGING_TEST_TOKEN }}
+          API_BASE: https://triage-api-staging.internal.example.com/v1
+        run: |
+          pip install pytest httpx pydicom
+          pytest tests/integration/ -v --tb=short
+
+      - name: Run load test (5-minute smoke)
+        env:
+          TEST_TOKEN: ${{ secrets.STAGING_TEST_TOKEN }}
+        run: |
+          docker run --rm \
+            -e TEST_TOKEN=$TEST_TOKEN \
+            grafana/k6 run \
+            --duration 5m \
+            --vus 10 \
+            serving/load-test-plan.js
+
+  # ── 3. Production deploy (canary) ─────────────────────────────
+  deploy-production:
+    name: Deploy to Production (Canary)
+    runs-on: ubuntu-latest
+    needs: integration-tests
+    if: github.event.inputs.environment == 'production'
+    environment:
+      name: production
+      url: https://triage-api.internal.example.com
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (production)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_PRODUCTION }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Canary deploy — route 10% traffic to new version
+        run: |
+          # Update canary deployment with new model version
+          kubectl set image deployment/triage-inference-canary \
+            inference=${{ env.ECR_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.event.inputs.serving_image_tag }} \
+            --namespace=${{ env.K8S_NAMESPACE }} \
+            --context=production
+
+          kubectl set env deployment/triage-inference-canary \
+            MODEL_VERSION=${{ github.event.inputs.model_version }} \
+            MODEL_ARTIFACT_URI=s3://mlops-models-eu-west-1/triage-v${{ github.event.inputs.model_version }}/model.onnx \
+            --namespace=${{ env.K8S_NAMESPACE }} \
+            --context=production
+
+          # Route 10% of traffic to canary via weighted service
+          kubectl patch virtualservice triage-vs \
+            --namespace=${{ env.K8S_NAMESPACE }} \
+            --context=production \
+            --type=merge \
+            -p '{"spec":{"http":[{"route":[{"destination":{"host":"triage-stable"},"weight":90},{"destination":{"host":"triage-canary"},"weight":10}]}]}}'
+
+      - name: Wait 30 minutes and check canary gates
+        run: |
+          echo "Canary deployed. Waiting 30 minutes for gate evaluation..."
+          sleep 1800
+
+          # Query Prometheus for canary error rate
+          ERROR_RATE=$(curl -s "${{ secrets.PROMETHEUS_URL }}/api/v1/query" \
+            --data-urlencode 'query=sum(rate(http_requests_total{deployment="triage-canary",status_code=~"5.."}[5m])) / sum(rate(http_requests_total{deployment="triage-canary"}[5m]))' \
+            | jq -r '.data.result[0].value[1]')
+
+          # Query p95 latency
+          P95=$(curl -s "${{ secrets.PROMETHEUS_URL }}/api/v1/query" \
+            --data-urlencode 'query=histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{deployment="triage-canary"}[5m])) by (le))' \
+            | jq -r '.data.result[0].value[1]')
+
+          echo "Canary error rate: $ERROR_RATE"
+          echo "Canary p95 latency: ${P95}s"
+
+          # Fail if gates are breached
+          python3 -c "
+          error_rate = float('$ERROR_RATE')
+          p95 = float('$P95')
+          assert error_rate < 0.001, f'Error rate {error_rate:.4f} exceeds gate (0.001)'
+          assert p95 < 4.0, f'p95 latency {p95:.2f}s exceeds gate (4.0s)'
+          print('All canary gates passed.')
+          "
+
+      - name: Promote canary to full production
+        run: |
+          # Update stable deployment
+          kubectl set image deployment/triage-inference \
+            inference=${{ env.ECR_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.event.inputs.serving_image_tag }} \
+            --namespace=${{ env.K8S_NAMESPACE }} \
+            --context=production
+
+          kubectl set env deployment/triage-inference \
+            MODEL_VERSION=${{ github.event.inputs.model_version }} \
+            MODEL_ARTIFACT_URI=s3://mlops-models-eu-west-1/triage-v${{ github.event.inputs.model_version }}/model.onnx \
+            --namespace=${{ env.K8S_NAMESPACE }} \
+            --context=production
+
+          # Route 100% traffic back to stable (now updated)
+          kubectl patch virtualservice triage-vs \
+            --namespace=${{ env.K8S_NAMESPACE }} \
+            --context=production \
+            --type=merge \
+            -p '{"spec":{"http":[{"route":[{"destination":{"host":"triage-stable"},"weight":100}]}]}}'
+
+          kubectl rollout status deployment/triage-inference \
+            --namespace=${{ env.K8S_NAMESPACE }} \
+            --context=production \
+            --timeout=120s
+
+      - name: Update model registry — record deploy timestamp
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+        run: |
+          python3 -c "
+          import mlflow, os
+          client = mlflow.MlflowClient()
+          client.set_model_version_tag(
+              name='triage-assistant',
+              version='${{ github.event.inputs.model_version }}',
+              key='deployed_at',
+              value='$(date -u +%Y-%m-%dT%H:%M:%SZ)'
+          )
+          client.set_model_version_tag(
+              name='triage-assistant',
+              version='${{ github.event.inputs.model_version }}',
+              key='deployed_by',
+              value='${{ github.actor }}'
+          )
+          print('Registry updated.')
+          "
+
+  # ── 4. Auto-rollback on canary gate failure ────────────────────
+  auto-rollback:
+    name: Auto-rollback on Gate Failure
+    runs-on: ubuntu-latest
+    needs: deploy-production
+    if: failure()
+    steps:
+      - name: Configure AWS credentials (production)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_PRODUCTION }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Rollback canary — route 100% to stable
+        run: |
+          kubectl patch virtualservice triage-vs \
+            --namespace=${{ env.K8S_NAMESPACE }} \
+            --context=production \
+            --type=merge \
+            -p '{"spec":{"http":[{"route":[{"destination":{"host":"triage-stable"},"weight":100}]}]}}'
+          echo "Traffic restored to stable deployment. Canary rolled back."
+
+      - name: Notify on-call
+        run: |
+          curl -X POST ${{ secrets.PAGERDUTY_WEBHOOK }} \
+            -H "Content-Type: application/json" \
+            -d '{"summary": "Canary gate failed for model ${{ github.event.inputs.model_version }} — auto-rollback executed", "severity": "critical"}'

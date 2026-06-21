@@ -1,0 +1,6 @@
+{
+  "_comment": "Sync endpoint — multipart/form-data. DICOM files sent as binary parts.",
+  "study_uid": "1.2.840.10008.5.1.4.1.1.2.123456",
+  "requesting_user_id": "user-radiologist-042",
+  "_note": "dicom_files field contains binary DICOM slices; shown here as placeholder strings"
+}
