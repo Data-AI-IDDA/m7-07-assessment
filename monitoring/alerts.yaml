@@ -1,0 +1,292 @@
+# Monitoring Alerts — Medical Imaging Triage Assistant
+# Backend: Prometheus + Alertmanager
+# These thresholds match the SLOs declared in serving/slos.yaml.
+# The X-Model-Version label used below matches the header defined in api/openapi.yaml.
+# Rollback triggers in runbooks/rollback.md reference the same thresholds.
+
+groups:
+
+  # ── Availability & Error Rate ────────────────────────────────
+  - name: availability
+    rules:
+
+      # Fast burn: error budget will be exhausted in ~1 hour → page immediately
+      - alert: AvailabilityFastBurn
+        expr: |
+          (
+            sum(rate(http_requests_total{job="triage-api", status_code=~"5.."}[1m]))
+            /
+            sum(rate(http_requests_total{job="triage-api"}[1m]))
+          ) > 14 * 0.001
+          and
+          (
+            sum(rate(http_requests_total{job="triage-api", status_code=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total{job="triage-api"}[5m]))
+          ) > 14 * 0.001
+        for: 2m
+        labels:
+          severity: critical
+          team: mlops
+        annotations:
+          summary: "Availability fast burn — error budget exhausted in ~1 hour"
+          description: |
+            Error rate is burning the monthly error budget 14× faster than allowed.
+            Current 1m error rate: {{ $value | humanizePercentage }}.
+            SLO target: 99.9% (error rate < 0.1%).
+            Rollback threshold: error_rate > 1% sustained — see runbooks/rollback.md.
+          runbook_url: "https://github.com/qoncheismayilova/m7-07-assessment/blob/main/runbooks/rollback.md"
+
+      # Slow burn: error budget will be exhausted in ~6 hours → page with lower urgency
+      - alert: AvailabilitySlowBurn
+        expr: |
+          (
+            sum(rate(http_requests_total{job="triage-api", status_code=~"5.."}[6m]))
+            /
+            sum(rate(http_requests_total{job="triage-api"}[6m]))
+          ) > 6 * 0.001
+          and
+          (
+            sum(rate(http_requests_total{job="triage-api", status_code=~"5.."}[30m]))
+            /
+            sum(rate(http_requests_total{job="triage-api"}[30m]))
+          ) > 6 * 0.001
+        for: 15m
+        labels:
+          severity: warning
+          team: mlops
+        annotations:
+          summary: "Availability slow burn — error budget exhausted in ~6 hours"
+          description: |
+            Error rate is burning the monthly error budget 6× faster than allowed.
+            Current 30m error rate: {{ $value | humanizePercentage }}.
+          runbook_url: "https://github.com/qoncheismayilova/m7-07-assessment/blob/main/runbooks/rollback.md"
+
+  # ── Latency ──────────────────────────────────────────────────
+  - name: latency
+    rules:
+
+      # Fast burn: p95 latency SLO will be exhausted in ~1 hour
+      - alert: LatencyFastBurn
+        expr: |
+          (
+            histogram_quantile(0.95,
+              sum(rate(http_request_duration_seconds_bucket{
+                job="triage-api",
+                endpoint="/v1/studies/sync"
+              }[1m])) by (le)
+            ) > 4.0
+          )
+          and
+          (
+            histogram_quantile(0.95,
+              sum(rate(http_request_duration_seconds_bucket{
+                job="triage-api",
+                endpoint="/v1/studies/sync"
+              }[5m])) by (le)
+            ) > 4.0
+          )
+        for: 2m
+        labels:
+          severity: critical
+          team: mlops
+        annotations:
+          summary: "p95 latency breaching 4 000 ms SLO (fast burn)"
+          description: |
+            p95 latency on /v1/studies/sync has exceeded 4 000 ms for 2 minutes.
+            Current value: {{ $value | humanizeDuration }}.
+            Rollback threshold: p95 > 6 000 ms sustained — see runbooks/rollback.md.
+          runbook_url: "https://github.com/qoncheismayilova/m7-07-assessment/blob/main/runbooks/rollback.md"
+
+      # Slow burn: p95 creeping above SLO over a longer window
+      - alert: LatencySlowBurn
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(http_request_duration_seconds_bucket{
+              job="triage-api",
+              endpoint="/v1/studies/sync"
+            }[30m])) by (le)
+          ) > 3.5
+        for: 30m
+        labels:
+          severity: warning
+          team: mlops
+        annotations:
+          summary: "p95 latency approaching SLO limit (slow burn)"
+          description: |
+            p95 latency on /v1/studies/sync has been above 3 500 ms for 30 minutes.
+            SLO limit is 4 000 ms. Investigate before it breaches.
+            Current value: {{ $value | humanizeDuration }}.
+
+      # p99 latency hard breach
+      - alert: LatencyP99Breach
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket{
+              job="triage-api",
+              endpoint="/v1/studies/sync"
+            }[5m])) by (le)
+          ) > 8.0
+        for: 5m
+        labels:
+          severity: critical
+          team: mlops
+        annotations:
+          summary: "p99 latency breaching 8 000 ms SLO"
+          description: |
+            p99 latency on /v1/studies/sync has exceeded 8 000 ms.
+            Current value: {{ $value | humanizeDuration }}.
+
+  # ── Audit Write Safety ────────────────────────────────────────
+  - name: audit
+    rules:
+
+      # Any missed audit write is a regulatory breach — zero tolerance
+      - alert: AuditWriteFailure
+        expr: |
+          sum(rate(audit_writes_total{job="triage-api", status="failure"}[5m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+          team: mlops-compliance
+        annotations:
+          summary: "REGULATORY BREACH — audit write failure detected"
+          description: |
+            One or more prediction audit records failed to write to the immutable S3 store.
+            Every prediction must have a corresponding audit record (zero-tolerance SLO).
+            This is a regulatory breach. Page on-call and compliance lead immediately.
+            Trigger immediate rollback — see runbooks/rollback.md step 2.
+          runbook_url: "https://github.com/qoncheismayilova/m7-07-assessment/blob/main/runbooks/rollback.md"
+
+  # ── Model Version Mismatch ────────────────────────────────────
+  - name: model-integrity
+    rules:
+
+      # X-Model-Version header in responses does not match the production version
+      # in the model registry. Matches the X-Model-Version header in api/openapi.yaml.
+      - alert: ModelVersionMismatch
+        expr: |
+          count(
+            count by (model_version) (
+              http_requests_total{
+                job="triage-api",
+                model_version!="3.2.1"
+              }
+            )
+          ) > 0
+        for: 5m
+        labels:
+          severity: critical
+          team: mlops
+        annotations:
+          summary: "Model version mismatch — unexpected model version serving traffic"
+          description: |
+            Responses contain an X-Model-Version header that does not match the
+            current production version registered in MLflow (expected: 3.2.1).
+            This may indicate a failed rollout, a stale pod, or a registry inconsistency.
+            Check pod MODEL_VERSION env vars and the registry before proceeding.
+          runbook_url: "https://github.com/qoncheismayilova/m7-07-assessment/blob/main/runbooks/rollback.md"
+
+      # Pod serving an unregistered or archived model version
+      - alert: ArchivedModelServing
+        expr: |
+          sum(
+            http_requests_total{
+              job="triage-api",
+              model_version=~"(0\\..+|1\\..+|2\\..+)"
+            }
+          ) > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: mlops
+        annotations:
+          summary: "Archived model version detected in live traffic"
+          description: |
+            A pod is serving requests with a model version that has been archived
+            or is no longer the production version in the registry.
+
+  # ── Input Distribution Drift ──────────────────────────────────
+  - name: drift
+    rules:
+
+      # PSI (Population Stability Index) > 0.2 signals significant input drift
+      - alert: InputDistributionDrift
+        expr: |
+          model_input_psi_score{job="triage-drift-monitor"} > 0.2
+        for: 10m
+        labels:
+          severity: warning
+          team: mlops
+        annotations:
+          summary: "Input distribution drift detected (PSI > 0.2)"
+          description: |
+            The PSI score for model input pixel distributions has exceeded 0.2,
+            indicating significant drift from the training data distribution.
+            Current PSI: {{ $value }}.
+            Action: review drift report and consider triggering retraining pipeline.
+            See lifecycle/lifecycle.md — Retraining Trigger section.
+
+      # Two consecutive weekly drift checks both above threshold → trigger retraining
+      - alert: DriftRetrainingRequired
+        expr: |
+          count_over_time(
+            (model_input_psi_score{job="triage-drift-monitor"} > 0.2)[14d:1d]
+          ) >= 2
+        for: 0m
+        labels:
+          severity: critical
+          team: mlops
+        annotations:
+          summary: "Drift above threshold for 2 consecutive weeks — retraining required"
+          description: |
+            PSI score has exceeded 0.2 for at least 2 consecutive weekly checks.
+            Automatic retraining pipeline should be triggered.
+            See lifecycle/lifecycle.md — Retraining Trigger section.
+
+  # ── Critical Alert Dispatch ───────────────────────────────────
+  - name: clinical
+    rules:
+
+      # CRITICAL urgency score dispatch latency > 60 seconds
+      - alert: CriticalAlertLatencyBreach
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(alert_dispatch_latency_seconds_bucket{
+              job="triage-alert-service",
+              urgency_label="CRITICAL"
+            }[5m])) by (le)
+          ) > 60
+        for: 5m
+        labels:
+          severity: critical
+          team: mlops-clinical
+        annotations:
+          summary: "CRITICAL study alert dispatch exceeding 60-second SLO"
+          description: |
+            p95 dispatch latency for CRITICAL urgency studies has exceeded 60 seconds.
+            Radiologists may not be receiving timely notifications for critical findings.
+            Current p95: {{ $value | humanizeDuration }}.
+            Investigate alert-service pod health and PagerDuty webhook connectivity.
+
+# ── Alertmanager Routing ──────────────────────────────────────
+# (Reference config — actual Alertmanager config managed separately)
+#
+# route:
+#   receiver: mlops-slack
+#   routes:
+#     - match:
+#         severity: critical
+#       receiver: pagerduty-oncall
+#       continue: true
+#     - match:
+#         team: mlops-compliance
+#       receiver: pagerduty-oncall-and-compliance
+#
+# receivers:
+#   - name: pagerduty-oncall
+#     pagerduty_configs:
+#       - service_key: <secret>
+#   - name: mlops-slack
+#     slack_configs:
+#       - channel: '#mlops-alerts'

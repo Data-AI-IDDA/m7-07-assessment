@@ -1,0 +1,10 @@
+{
+  "study_uid": "1.2.840.10008.5.1.4.1.1.2.123456",
+  "urgency_score": 0.91,
+  "urgency_label": "CRITICAL",
+  "confidence_low": 0.87,
+  "confidence_high": 0.94,
+  "model_version": "3.2.1",
+  "scored_at": "2026-06-07T14:32:01Z",
+  "audit_id": "aud-7f3a2b1c"
+}

@@ -1,0 +1,99 @@
+# SLO Definitions — Medical Imaging Triage Assistant
+# These values are referenced by monitoring/alerts.yaml burn-rate alerts.
+# The capacity plan in serving/capacity-plan.md is sized to meet these targets.
+
+service: triage-assistant
+environment: production
+
+slos:
+
+  - name: sync-latency-p95
+    description: 95th percentile end-to-end latency for POST /studies/sync
+    objective: 0.95
+    window: 30d
+    metric:
+      prometheus_query: |
+        histogram_quantile(0.95,
+          sum(rate(http_request_duration_seconds_bucket{
+            job="triage-api",
+            endpoint="/v1/studies/sync",
+            status_code=~"2.."
+          }[5m])) by (le)
+        )
+    threshold_seconds: 4.0
+    alert_on_burn_rate: true
+
+  - name: sync-latency-p99
+    description: 99th percentile end-to-end latency for POST /studies/sync
+    objective: 0.99
+    window: 30d
+    metric:
+      prometheus_query: |
+        histogram_quantile(0.99,
+          sum(rate(http_request_duration_seconds_bucket{
+            job="triage-api",
+            endpoint="/v1/studies/sync",
+            status_code=~"2.."
+          }[5m])) by (le)
+        )
+    threshold_seconds: 8.0
+    alert_on_burn_rate: true
+
+  - name: availability
+    description: Proportion of requests that return a non-5xx response
+    objective: 0.999
+    window: 30d
+    metric:
+      prometheus_query: |
+        sum(rate(http_requests_total{job="triage-api", status_code!~"5.."}[5m]))
+        /
+        sum(rate(http_requests_total{job="triage-api"}[5m]))
+    threshold: 0.999
+    error_budget_minutes_per_month: 43.2
+    alert_on_burn_rate: true
+
+  - name: error-rate
+    description: Proportion of requests returning 5xx errors
+    objective: 0.999
+    window: 30d
+    metric:
+      prometheus_query: |
+        sum(rate(http_requests_total{job="triage-api", status_code=~"5.."}[5m]))
+        /
+        sum(rate(http_requests_total{job="triage-api"}[5m]))
+    threshold: 0.001
+    alert_on_burn_rate: true
+
+  - name: critical-alert-latency
+    description: Time from score production to radiologist notification for CRITICAL studies
+    objective: 0.95
+    window: 30d
+    metric:
+      prometheus_query: |
+        histogram_quantile(0.95,
+          sum(rate(alert_dispatch_latency_seconds_bucket{
+            job="triage-alert-service",
+            urgency_label="CRITICAL"
+          }[5m])) by (le)
+        )
+    threshold_seconds: 60.0
+    alert_on_burn_rate: false
+    note: Monitored but separate from main SLO burn-rate alerts
+
+  - name: audit-write-success-rate
+    description: Proportion of scored studies that have a corresponding audit record written
+    objective: 1.0
+    window: 30d
+    metric:
+      prometheus_query: |
+        sum(rate(audit_writes_total{job="triage-api", status="success"}[5m]))
+        /
+        sum(rate(predictions_total{job="triage-api"}[5m]))
+    threshold: 1.0
+    note: Any missed audit write is a regulatory breach; this SLO has zero tolerance
+    alert_on_burn_rate: true
+
+error_budget_policy:
+  freeze_deployments_at_budget_remaining_percent: 10
+  page_on_burn: true
+  review_cadence: weekly

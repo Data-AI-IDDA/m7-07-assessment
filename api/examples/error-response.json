@@ -1,0 +1,11 @@
+{
+  "_comment": "422 Unprocessable Entity — DICOM conformance failure",
+  "error_code": "DICOM_CONFORMANCE_FAILURE",
+  "message": "Slice 3 failed pixel value range check. Expected [0, 4095], got [-512, 5200].",
+  "request_id": "550e8400-e29b-41d4-a716-446655440000",
+  "details": {
+    "failed_slice_index": 3,
+    "expected_pixel_range": [0, 4095],
+    "actual_pixel_range": [-512, 5200]
+  }
+}

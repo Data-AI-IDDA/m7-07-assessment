@@ -1,0 +1,131 @@
+# Model Registry Specification — Medical Imaging Triage Assistant
+# Backend: MLflow 2.x (self-hosted, eu-west-1)
+
+registry:
+  name: triage-assistant
+  backend: mlflow
+  tracking_uri: https://mlflow.internal.example.com
+  artifact_store: s3://mlops-models-eu-west-1/
+
+# Stages and allowed transitions
+stages:
+  - name: staging
+    description: Passed offline evaluation gates. Awaiting integration tests.
+    allowed_transitions_to: [awaiting-clinical-sign-off, rejected]
+    requires_approval: false
+
+  - name: awaiting-clinical-sign-off
+    description: Passed integration tests. Awaiting named clinical reviewer approval.
+    allowed_transitions_to: [production, rejected]
+    requires_approval: true
+    approvers:
+      - role: consultant-radiologist
+        name: Dr. Sarah Okonkwo
+        email: s.okonkwo@hospital.example.com
+      - role: clinical-informatics-lead
+        name: Dr. James Park
+        email: j.park@hospital.example.com
+    approval_sla_hours: 48
+    rejection_requires_written_reason: true
+
+  - name: production
+    description: Approved and serving live traffic.
+    allowed_transitions_to: [archived]
+    requires_approval: false
+    deploy_strategy: canary
+    canary_traffic_percent: 10
+    canary_duration_minutes: 30
+    canary_gates:
+      - metric: error_rate_percent
+        threshold: "< 0.1"
+      - metric: p95_latency_ms
+        threshold: "< 4000"
+
+  - name: rejected
+    description: Failed evaluation, integration tests, or clinical sign-off.
+    allowed_transitions_to: []
+    requires_approval: false
+    requires_incident_note: true
+
+  - name: archived
+    description: Retired from production. Weights retained for 7 years.
+    allowed_transitions_to: []
+    requires_approval: false
+
+# Fields required on every registered model version
+required_fields:
+  - field: model_name
+    type: string
+    example: "triage-efficientnet-b4"
+
+  - field: version
+    type: string
+    format: semver
+    example: "3.2.1"
+
+  - field: stage
+    type: enum
+    values: [staging, awaiting-clinical-sign-off, production, rejected, archived]
+
+  - field: artifact_uri
+    type: string
+    description: S3 URI of the ONNX model file
+    example: "s3://mlops-models-eu-west-1/triage-v3.2.1/model.onnx"
+
+  - field: serving_image_tag
+    type: string
+    description: Docker image tag of the compatible serving container
+    example: "serving:1.4.2"
+
+  - field: dataset_version
+    type: string
+    description: DVC dataset hash used for training
+    example: "dvc:abc123def456"
+
+  - field: training_run_id
+    type: string
+    description: MLflow training run ID for full lineage
+    example: "mlflow:run:9f3a2b1c"
+
+  - field: evaluation_metrics
+    type: object
+    fields:
+      auroc: { type: float, min: 0.92 }
+      sensitivity: { type: float, min: 0.95 }
+      specificity: { type: float, min: 0.70 }
+      p95_inference_ms: { type: float, max: 600 }
+
+  - field: data_residency_region
+    type: string
+    description: AWS region where training data was processed
+    example: "eu-west-1"
+
+  - field: registered_by
+    type: string
+    description: Email of the engineer who registered the model
+    example: "mlops@hospital.example.com"
+
+  - field: registered_at
+    type: string
+    format: iso8601
+    example: "2026-06-07T14:32:00Z"
+
+  - field: clinical_approver
+    type: string
+    description: Name and email of clinical reviewer who approved production promotion
+    required_at_stage: production
+    example: "Dr. Sarah Okonkwo <s.okonkwo@hospital.example.com>"
+
+  - field: clinical_approval_timestamp
+    type: string
+    format: iso8601
+    required_at_stage: production
+    example: "2026-06-08T09:15:00Z"
+
+# Retention policy
+retention:
+  archived_weights_years: 7
+  audit_logs_years: 7
+  experiment_metadata_years: 3
+  storage_class_after_days: 90
+  storage_class: GLACIER
