@@ -1,0 +1,98 @@
+# model-registry.yaml
+# Registry spec for the rec-ranker model family.
+# Backing implementation: MLflow Model Registry.
+
+model:
+  name: rec-ranker
+  description: >
+    LightGBM ranking model over candidate items retrieved via ANN search,
+    scores candidates for the in-app recommendation sync/async/batch APIs.
+  owner_team: recommendations-ml
+  registry_backend: mlflow
+  mlflow_tracking_uri: "https://mlflow.internal.retailco.example"
+
+versioning:
+  scheme: semver               # MAJOR.MINOR.PATCH, e.g. 2.3.1
+  tag_format: "rec-ranker-{version}"
+  image_tag_format: "recsys-api:{version}-{git_sha7}"
+  # NOTE: image_tag_format here must match cicd/deploy-model.yml's tagging
+  # step and the tag scheme referenced in runbooks/rollback.md.
+
+stages:
+  - name: staging
+    description: Registered candidate, awaiting offline + shadow eval gates.
+  - name: production
+    description: Actively serving live traffic. Exactly one version per environment slot (stable / canary).
+  - name: archived
+    description: Superseded versions, retained 180 days for rollback and audit.
+
+promotion_gates:
+  staging_to_production:
+    automated:
+      - gate: offline_eval
+        metric: ndcg_at_10
+        rule: "candidate >= production_current - 0.01"
+      - gate: offline_eval
+        metric: calibration_error
+        rule: "candidate <= 0.05"
+      - gate: container_scan
+        tool: trivy
+        rule: "no CRITICAL or HIGH severity findings"
+      - gate: shadow_eval
+        duration_hours: 24
+        metric: ctr_proxy_correlation
+        rule: "candidate >= production_current - 0.02"
+      - gate: shadow_eval
+        metric: p95_latency_ms
+        rule: "candidate <= 120"
+    manual:
+      - approver_role: ml_lead
+        artifact_required:
+          - offline_eval_report
+          - shadow_eval_report
+        record: mlflow_registry_transition_comment
+
+lineage_fields:
+  # Every registered version must carry these fields — enforced at
+  # registration time by the training pipeline (out of scope here) and
+  # validated by CI before promotion.
+  - field: training_data_snapshot_id
+    description: Immutable pointer to the training dataset snapshot (S3 URI + checksum).
+    required: true
+  - field: feature_view_version
+    description: Version of the Redis feature schema the model was trained against.
+    required: true
+  - field: training_code_commit_sha
+    description: Git SHA of the training pipeline code that produced this artifact.
+    required: true
+  - field: hyperparameters
+    description: Full hyperparameter set used for this training run.
+    required: true
+  - field: offline_eval_report_uri
+    description: Link to the offline evaluation report artifact.
+    required: true
+  - field: shadow_eval_report_uri
+    description: Link to the shadow-traffic evaluation report artifact.
+    required: false   # populated once shadow eval completes
+  - field: registered_by
+    description: Identity (service account or user) that registered the version.
+    required: true
+  - field: approved_by
+    description: ML lead who signed off on production promotion.
+    required: false   # populated at promotion time
+
+retention:
+  archived_version_retention_days: 180
+  production_history_min_retained: 3   # always keep at least the last 3 production versions available for rollback
+
+retraining_triggers:
+  - trigger: feature_drift
+    metric: psi
+    threshold: 0.2
+    scope: any tracked input feature
+  - trigger: quality_regression
+    metric: ndcg_at_10_proxy
+    threshold_drop_pct: 5
+    window: rolling_7d
+  - trigger: staleness
+    max_days_since_last_promotion: 90

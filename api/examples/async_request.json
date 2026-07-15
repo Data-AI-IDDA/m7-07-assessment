@@ -1,0 +1,10 @@
+{
+  "summary": "Cold-start onboarding async request",
+  "value": {
+    "user_id": "usr_new_2f88c1",
+    "surface": "home_screen",
+    "count": 20,
+    "reason": "cold_start_deep_candidates",
+    "callback_url": "https://app-backend.retailco.example/hooks/recs/usr_new_2f88c1"
+  }
+}

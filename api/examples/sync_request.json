@@ -1,0 +1,12 @@
+{
+  "summary": "Home-screen sync request",
+  "value": {
+    "user_id": "usr_9f3e7a2b",
+    "surface": "home_screen",
+    "count": 20,
+    "experiment_arm": "control",
+    "context": {
+      "last_category_viewed": "outdoor_gear"
+    }
+  }
+}
