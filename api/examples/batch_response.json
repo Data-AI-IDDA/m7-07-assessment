@@ -1,0 +1,11 @@
+{
+  "summary": "Completed batch job status",
+  "value": {
+    "job_id": "b3d4e5f6-7a8b-49c0-9d1e-2f3a4b5c6d7e",
+    "status": "complete",
+    "processed_count": 3,
+    "failed_count": 0,
+    "result_uri": "s3://recsys-batch-results/push_weekend_sale_2026w28/results.jsonl",
+    "model_version": "rec-ranker-2.3.1"
+  }
+}

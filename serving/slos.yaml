@@ -1,0 +1,74 @@
+# slos.yaml
+# SLO definitions for recsys-api. Thresholds here are the source of truth
+# referenced by monitoring/alerts.yaml (burn-rate windows) and
+# runbooks/rollback.md (rollback trigger conditions) — all three must stay
+# in sync.
+
+service: recsys-api
+
+slos:
+  - name: sync_availability
+    description: >
+      Fraction of sync /v1/recommendations requests that return a
+      non-5xx response within the p99 bound (200ms). A request that
+      times out or 5xxs counts against the error budget.
+    sli:
+      good_events: "http_requests_total{route='/v1/recommendations', status!~'5..'} AND latency_ms <= 200"
+      total_events: "http_requests_total{route='/v1/recommendations'}"
+    objective: 99.9
+    window: 30d
+    error_budget_minutes: 43.2
+
+  - name: sync_latency_p95
+    description: >
+      p95 latency of sync /v1/recommendations must stay within the
+      120ms budget derived in serving/capacity-plan.md.
+    sli:
+      metric: histogram_quantile(0.95, http_request_duration_ms_bucket{route='/v1/recommendations'})
+    objective_ms: 120
+    window: rolling_5m
+    measured_as: rolling 5-minute window, evaluated continuously
+
+  - name: sync_latency_p99
+    description: Secondary bound; p99 must stay within 200ms.
+    sli:
+      metric: histogram_quantile(0.99, http_request_duration_ms_bucket{route='/v1/recommendations'})
+    objective_ms: 200
+    window: rolling_5m
+
+  - name: batch_completion
+    description: >
+      Batch jobs (POST /v1/recommendations/batch) must reach status
+      'complete' or 'partial_failure' (with failed_count/user_count < 1%)
+      within 4 hours of submission — batch is not latency-critical per
+      request but does have a completion-time SLO for the nightly
+      campaign window.
+    sli:
+      metric: batch_job_completion_time_seconds
+    objective_seconds: 14400
+    window: per_job
+
+  - name: async_completion
+    description: >
+      Async single-user requests (cold-start path) must complete within
+      30 seconds p95, since they block a user-facing onboarding flow
+      even though they don't share the sync latency budget.
+    sli:
+      metric: histogram_quantile(0.95, async_request_completion_seconds_bucket)
+    objective_seconds: 30
+    window: rolling_15m
+
+  - name: feature_freshness
+    description: >
+      Redis-stored user feature vectors must not lag more than 10
+      minutes behind the Kafka clickstream, per architecture.md's
+      streaming pipeline design.
+    sli:
+      metric: feature_pipeline_staleness_seconds
+    objective_seconds: 600
+    window: continuous
+
+error_budget_policy:
+  # Referenced by runbooks/rollback.md
+  fast_burn_threshold: 14.4    # burn rate multiplier, 1h window -> pages on-call
+  slow_burn_threshold: 6       # burn rate multiplier, 6h window -> tickets on-call
