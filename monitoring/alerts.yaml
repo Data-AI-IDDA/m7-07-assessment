@@ -1,0 +1,168 @@
+# monitoring/alerts.yaml
+# Prometheus alerting rules for recsys-api. Burn-rate multipliers and
+# windows match serving/slos.yaml's error_budget_policy exactly.
+# Rollback trigger thresholds in runbooks/rollback.md are copied from
+# this file — if you change a threshold here, update both.
+
+groups:
+
+  - name: recsys-api.availability-burn-rate
+    rules:
+      # Multi-window, multi-burn-rate alerting per Google SRE workbook
+      # pattern. SLO: 99.9% / 30d -> 0.1% error budget -> 43.2 min/30d
+      # (matches serving/slos.yaml sync_availability).
+
+      - alert: RecsysAvailabilityFastBurn
+        expr: |
+          (
+            sum(rate(http_requests_total{route="/v1/recommendations", status=~"5.."}[1h]))
+            /
+            sum(rate(http_requests_total{route="/v1/recommendations"}[1h]))
+          ) > (14.4 * 0.001)
+          and
+          (
+            sum(rate(http_requests_total{route="/v1/recommendations", status=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total{route="/v1/recommendations"}[5m]))
+          ) > (14.4 * 0.001)
+        for: 2m
+        labels:
+          severity: page
+          slo: sync_availability
+        annotations:
+          summary: "Fast error-budget burn on sync recommendations (14.4x over 1h+5m)"
+          description: >
+            At this burn rate the 30-day error budget (43.2 min) will be
+            exhausted in under 2 days. Page on-call immediately.
+            Runbook: runbooks/rollback.md
+
+      - alert: RecsysAvailabilitySlowBurn
+        expr: |
+          (
+            sum(rate(http_requests_total{route="/v1/recommendations", status=~"5.."}[6h]))
+            /
+            sum(rate(http_requests_total{route="/v1/recommendations"}[6h]))
+          ) > (6 * 0.001)
+          and
+          (
+            sum(rate(http_requests_total{route="/v1/recommendations", status=~"5.."}[30m]))
+            /
+            sum(rate(http_requests_total{route="/v1/recommendations"}[30m]))
+          ) > (6 * 0.001)
+        for: 15m
+        labels:
+          severity: ticket
+          slo: sync_availability
+        annotations:
+          summary: "Slow error-budget burn on sync recommendations (6x over 6h+30m)"
+          description: >
+            Budget exhaustion in under 5 days at this rate. File a ticket,
+            investigate before it escalates to a page.
+
+  - name: recsys-api.latency
+    rules:
+      - alert: RecsysLatencyP95Breach
+        expr: |
+          histogram_quantile(0.95, sum(rate(http_request_duration_ms_bucket{route="/v1/recommendations"}[5m])) by (le)) > 120
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "Sync recommendations p95 latency exceeds 120ms budget"
+          description: >
+            Matches the 120ms budget in serving/capacity-plan.md and
+            serving/slos.yaml. Sustained breach for 5+ minutes.
+            Runbook: runbooks/rollback.md
+
+      - alert: RecsysLatencyP99Breach
+        expr: |
+          histogram_quantile(0.99, sum(rate(http_request_duration_ms_bucket{route="/v1/recommendations"}[5m])) by (le)) > 200
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Sync recommendations p99 latency exceeds 200ms secondary bound"
+
+  - name: recsys-api.model-quality
+    rules:
+      - alert: RecsysFeatureDrift
+        expr: |
+          max(recsys_feature_psi) by (feature_name) > 0.2
+        for: 30m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Feature drift (PSI > 0.2) detected on {{ $labels.feature_name }}"
+          description: >
+            Matches lifecycle/model-registry.yaml retraining_triggers
+            feature_drift threshold. Triggers evaluation for retraining,
+            does not require immediate rollback on its own.
+
+      - alert: RecsysModelVersionMismatch
+        expr: |
+          count(count by (model_version) (recsys_response_model_version_total)) > 2
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "More than 2 distinct X-Model-Version values in production responses"
+          description: >
+            Production should show at most 2 concurrent values for the
+            X-Model-Version response header (api/openapi.yaml) during a
+            canary rollout: the stable version and the canary version.
+            More than 2 indicates a stuck rollout, a config drift between
+            replicas, or a bad deploy leaving orphaned pods on an old
+            image. Compare against the expected canary/stable split
+            recorded by lifecycle/lifecycle.md step 9.
+
+      - alert: RecsysCanaryVersionSkewUnexpected
+        expr: |
+          (
+            sum(rate(recsys_response_model_version_total{model_version=~".*-canary"}[5m]))
+            /
+            sum(rate(recsys_response_model_version_total[5m]))
+          ) > 0.15
+          and
+          on() (time() - recsys_canary_deploy_timestamp_seconds) < 1800
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Canary traffic share exceeds the intended 10% during the 30-min bake window"
+          description: >
+            Expected canary weight per lifecycle.md step 9 is 10%; this
+            fires if traffic shifted further than intended before the
+            bake window's automated evaluation completed.
+
+  - name: recsys-api.freshness
+    rules:
+      - alert: RecsysFeatureStaleness
+        expr: recsys_feature_pipeline_staleness_seconds > 600
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "User feature vectors are more than 10 minutes stale"
+          description: >
+            Matches serving/slos.yaml feature_freshness objective
+            (600s). Check the Flink feature job and Kafka consumer lag.
+
+  - name: recsys-api.batch-and-async
+    rules:
+      - alert: RecsysBatchJobOverdue
+        expr: |
+          (time() - recsys_batch_job_submitted_timestamp_seconds{status!~"complete|failed"}) > 14400
+        for: 0m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Batch job has not completed within the 4h SLO (slos.yaml batch_completion)"
+
+      - alert: RecsysAsyncCompletionP95Breach
+        expr: |
+          histogram_quantile(0.95, sum(rate(async_request_completion_seconds_bucket[15m])) by (le)) > 30
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Async cold-start recommendation completion p95 exceeds 30s (slos.yaml async_completion)"

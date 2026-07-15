@@ -1,0 +1,14 @@
+{
+  "summary": "Ranked recommendations for a warm user",
+  "value": {
+    "user_id": "usr_9f3e7a2b",
+    "items": [
+      { "item_id": "sku_00123", "score": 0.912, "rank": 1 },
+      { "item_id": "sku_00871", "score": 0.887, "rank": 2 },
+      { "item_id": "sku_00456", "score": 0.845, "rank": 3 }
+    ],
+    "model_version": "rec-ranker-2.3.1",
+    "fallback_used": false,
+    "experiment_arm": "control"
+  }
+}

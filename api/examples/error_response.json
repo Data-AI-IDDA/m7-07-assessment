@@ -1,0 +1,10 @@
+{
+  "summary": "Structured error response",
+  "value": {
+    "error": {
+      "code": "INVALID_USER_ID",
+      "message": "user_id must be a non-empty string matching pattern usr_[a-f0-9]{8}",
+      "request_id": "a1b2c3d4-e5f6-4789-90ab-cdef12345678"
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "summary": "Completed async recommendation",
+  "value": {
+    "request_id": "6f1c9a2e-3b41-4d2a-9c7e-8a1b2c3d4e5f",
+    "status": "complete",
+    "result": {
+      "user_id": "usr_new_2f88c1",
+      "items": [
+        { "item_id": "sku_00901", "score": 0.71, "rank": 1 },
+        { "item_id": "sku_00445", "score": 0.68, "rank": 2 }
+      ],
+      "model_version": "rec-ranker-2.3.1",
+      "fallback_used": true,
+      "experiment_arm": "control"
+    }
+  }
+}
